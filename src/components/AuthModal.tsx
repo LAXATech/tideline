@@ -16,6 +16,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
   // Login form
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Register form (Name, Email, Password, Confirm Password)
   const [name, setName] = useState('');
@@ -190,15 +191,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
               <label className="form-label" htmlFor="login-password">
                 Password
               </label>
-              <input
-                id="login-password"
-                className="input-field"
-                type="password"
-                required
-                placeholder="Enter your password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-              />
+              <div className="password-field-wrap">
+                <input
+                  id="login-password"
+                  className="input-field password-input"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  required
+                  placeholder="Enter your password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowLoginPassword((prev) => !prev)}
+                  aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showLoginPassword}
+                >
+                  {showLoginPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
             </div>
 
             <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%' }}>

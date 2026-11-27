@@ -368,6 +368,47 @@ a {
   border-color: var(--accent-seaglass);
 }
 
+.password-field-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.password-field-wrap .password-input {
+  width: 100%;
+  padding-right: 42px;
+}
+
+.password-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mist);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.password-toggle:hover {
+  color: var(--ink-kelp);
+  background: rgba(23, 106, 110, 0.08);
+}
+
+.password-toggle:focus-visible {
+  outline: 2px solid var(--accent-seaglass);
+  outline-offset: -2px;
+}
+
 .search-input {
   padding-left: 34px;
   width: 240px;
