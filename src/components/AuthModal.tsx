@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Session } from '@supabase/supabase-js';
-import { Anchor } from 'lucide-react';
+import { Anchor, Eye, EyeOff } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 interface AuthModalProps {
@@ -17,10 +17,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
-  // Register form (Name, Email, Password only)
+  // Register form (Name, Email, Password, Confirm Password)
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showRegisterPassword, setShowRegisterPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,11 +76,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
       const cleanName = name.trim();
       const cleanEmail = email.trim().toLowerCase();
 
-      if (!cleanName || !cleanEmail || !password) {
-        throw new Error('Name, email, and password are required.');
+      if (!cleanName || !cleanEmail || !password || !confirmPassword) {
+        throw new Error('Name, email, password, and confirm password are required.');
       }
       if (password.length < 6) {
         throw new Error('Password must be at least 6 characters.');
+      }
+      if (password !== confirmPassword) {
+        throw new Error('Passwords do not match.');
       }
 
       const { data, error: signUpErr } = await supabase.auth.signUp({
@@ -233,19 +241,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
               <label className="form-label" htmlFor="register-password">
                 Password
               </label>
-              <input
-                id="register-password"
-                className="input-field"
-                type="password"
-                required
-                minLength={6}
-                placeholder="At least 6 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <div className="password-field-wrap">
+                <input
+                  id="register-password"
+                  className="input-field password-input"
+                  type={showRegisterPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  placeholder="At least 6 characters"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowRegisterPassword((prev) => !prev)}
+                  aria-label={showRegisterPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showRegisterPassword}
+                >
+                  {showRegisterPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
             </div>
 
-            <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%' }}>
+            <div className="form-field">
+              <label className="form-label" htmlFor="register-confirm-password">
+                Confirm Password
+              </label>
+              <div className="password-field-wrap">
+                <input
+                  id="register-confirm-password"
+                  className="input-field password-input"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  placeholder="Re-enter your password"
+                  aria-invalid={passwordsMismatch}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  aria-pressed={showConfirmPassword}
+                >
+                  {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+              {passwordsMismatch && (
+                <span className="form-hint" role="alert" style={{ color: '#8f3517', fontWeight: 500 }}>
+                  Passwords do not match.
+                </span>
+              )}
+            </div>
+
+            <button
+              className="btn btn-primary"
+              type="submit"
+              disabled={loading || passwordsMismatch}
+              style={{ width: '100%' }}
+            >
               {loading ? 'Creating account…' : 'Create Account'}
             </button>
           </form>
