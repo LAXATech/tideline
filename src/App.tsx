@@ -56,8 +56,23 @@ const ProfilePage = lazy(() =>
 const FEED_PAGE_SIZE = 15;
 const FEED_RANK_WINDOW = 45;
 const INITIAL_MESSAGES_LIMIT = 150;
+const MAX_SEARCH_LENGTH = 80;
 
 type Tab = 'feed' | 'chat' | 'profile';
+
+// PostgREST `or` filters are a mini-language, so user input must be normalized
+// and quoted before interpolation to avoid injecting extra filter clauses.
+function sanitizeSearchTerm(value: string): string {
+  return value
+    .replace(/[%_,()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SEARCH_LENGTH);
+}
+
+function quotePostgrestValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('feed');
@@ -151,29 +166,14 @@ export function App() {
   }, [applySession]);
 
   const userId = currentUser?.id ?? null;
-  const userEmail = currentUser?.email ?? '';
-  const userNameFallback = currentUser?.name ?? 'Angler';
 
   const loadProfile = useCallback(async () => {
     if (!userId) return;
-    let { data: prof, error: profErr } = await supabase
+    const { data: prof } = await supabase
       .from('profiles')
-      .select('id, name, email, avatar_url, bio, location, created_at')
+      .select('id, name, avatar_url, bio, location, created_at')
       .eq('id', userId)
       .maybeSingle();
-
-    if (!prof && !profErr) {
-      const { data: createdProf } = await supabase
-        .from('profiles')
-        .upsert({
-          id: userId,
-          name: userNameFallback,
-          email: userEmail,
-        })
-        .select('id, name, email, avatar_url, bio, location, created_at')
-        .single();
-      prof = createdProf;
-    }
 
     if (prof) {
       setCurrentUser((prev) =>
@@ -181,7 +181,7 @@ export function App() {
           ? {
               id: prof.id,
               name: prof.name,
-              email: prof.email,
+              email: prev.email,
               avatarUrl: prof.avatar_url || '',
               bio: prof.bio || '',
               location: prof.location || '',
@@ -191,7 +191,7 @@ export function App() {
           : prev
       );
     }
-  }, [userId, userEmail, userNameFallback]);
+  }, [userId]);
 
   useEffect(() => {
     peerProfilesRef.current = peerProfiles;
@@ -306,18 +306,26 @@ export function App() {
 
       // Smart Search: 1) Text / token matches on Supabase, 2) Closest nearby locations if needed
       setHasMoreServerPosts(false);
-      const safeTerm = debouncedSearch.replace(/[%_,()]/g, ' ').trim();
+      const safeTerm = sanitizeSearchTerm(debouncedSearch);
+      if (!safeTerm) {
+        setSearchRankedPosts([]);
+        return;
+      }
+
+      const quotedTerm = quotePostgrestValue(safeTerm);
       const tokens = safeTerm
         .split(/\s+/)
         .map((t) => t.trim())
         .filter((t) => t.length >= 2);
 
       const orClauses = [
-        `title.ilike.%${safeTerm}%`,
-        `location.ilike.%${safeTerm}%`,
-        `description.ilike.%${safeTerm}%`,
-        ...tokens.slice(0, 3).map((t) => `location.ilike.%${t}%`),
-        ...tokens.slice(0, 3).map((t) => `title.ilike.%${t}%`),
+        `title.ilike."%${quotedTerm}%"`,
+        `location.ilike."%${quotedTerm}%"`,
+        `description.ilike."%${quotedTerm}%"`,
+        ...tokens
+          .slice(0, 3)
+          .map((t) => `location.ilike."%${quotePostgrestValue(t)}%"`),
+        ...tokens.slice(0, 3).map((t) => `title.ilike."%${quotePostgrestValue(t)}%"`),
       ];
 
       const { data: textRows, error: textErr } = await supabase
@@ -785,15 +793,6 @@ export function App() {
         });
         if (error) throw error;
 
-        if (post.userId !== currentUser.id) {
-          await supabase.from('notifications').insert({
-            user_id: post.userId,
-            actor_id: currentUser.id,
-            post_id: post.id,
-            title: `${currentUser.name} showed interest`,
-            body: `${currentUser.name} is interested in "${post.title}" at ${post.location}.`,
-          });
-        }
         showToast('Marked interested');
       }
     } catch (err) {
@@ -1021,6 +1020,7 @@ export function App() {
                   className="input-field search-input"
                   placeholder="Search location or trip…"
                   value={searchQuery}
+                  maxLength={MAX_SEARCH_LENGTH}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>

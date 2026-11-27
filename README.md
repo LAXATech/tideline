@@ -61,7 +61,7 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 - Responsive layout with desktop and mobile navigation, mobile create button, and safe-area viewport support.
 - Lazy-loaded heavy components (`Suspense` + `lazy`) and Vite manual vendor chunks (`react`, `supabase`, `lucide`).
 - Accessible dialogs (`role="dialog"`, `aria-modal`, labels) and ARIA labels on icon buttons.
-- **Security**: Row Level Security on all tables, users can only read/modify their own rows where appropriate, avatar storage policies scoped to the user's folder, and messages are readable only by sender/receiver.
+- **Security**: Row Level Security on all tables, column-level privileges that keep email addresses private, server-side notification creation (clients cannot forge or spam notifications), image-only and 2 MB-limited avatar uploads, quoted search filters, and messages readable only by sender/receiver. Production builds also inject a Content-Security-Policy.
 - Realtime subscriptions are scoped per user to avoid broadcast storms.
 
 ## Prerequisites
@@ -93,9 +93,12 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
    - `profiles`, `posts`, `post_interests`, `notifications`, and `messages` tables
    - Triggers (auto-create profile on signup, `updated_at` maintenance)
    - Indexes (including `pg_trgm` indexes for search)
-   - Row Level Security policies for every table
-   - The public `avatars` storage bucket and its policies
-   - Realtime publication for posts, interests, notifications, and messages
+   - Row Level Security policies and column-level privileges for every table
+   - The public `avatars` storage bucket (PNG/JPEG/WebP, max 2 MB) and its policies
+   - Server-side notification generation and Realtime publication for posts, interests, notifications, and messages
+   - A profile backfill for users created before the schema was applied
+
+   > Already have a project? Re-run the latest `supabase/schema.sql`. It is idempotent and will apply the security fixes (email privacy, notification lockdown, storage limits).
 
 4. **Start the app**
    ```bash
@@ -142,6 +145,21 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 │       └── tokens.css
 └── vite.config.ts
 ```
+
+## Security
+
+- **Email privacy:** `profiles` uses column-level grants, so authenticated users can read `id`, `name`, `avatar_url`, `bio`, `location`, and `created_at` but never another user's email. Users can only update safe fields; `email`, `id`, and `created_at` are protected.
+- **Notification integrity:** clients have no `INSERT` privilege on `notifications`; interest notifications are created by a `SECURITY DEFINER` trigger, with a one-per-day dedupe.
+- **Storage limits:** the `avatars` bucket enforces PNG/JPEG/WebP and a 2 MB cap at the storage layer, in addition to client checks.
+- **Search safety:** user search input is length-capped, stripped of filter metacharacters, and quoted before being used in PostgREST `or` filters.
+- **Content-Security-Policy:** production builds (`npm run build`) inject a CSP meta tag that only allows the configured Supabase project, Photon, and Google Fonts. The dev server is left unrestricted so Vite HMR still works.
+- **RLS:** all tables have Row Level Security; messages are readable only by their sender/receiver, posts/interests are readable by authenticated users, and profile/notification writes are scoped to the owner.
+
+Recommended additional hardening for a public deployment:
+
+- Set a stronger password policy in Supabase Dashboard → Authentication → Policies (for example, minimum 8 characters and leaked-password protection).
+- Add rate limiting for chat/notification-adjacent actions at the edge if abuse becomes a concern.
+- Keep `VITE_SUPABASE_ANON_KEY` public (it is designed to be), but never ship a `service_role` key to the client.
 
 ## Notes
 

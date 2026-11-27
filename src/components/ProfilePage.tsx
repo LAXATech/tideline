@@ -105,7 +105,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       const [profRes, postsRes, countRes] = await Promise.all([
         supabase
           .from('profiles')
-          .select('id, name, email, avatar_url, bio, location, created_at')
+          .select('id, name, avatar_url, bio, location, created_at')
           .eq('id', currentUser.id)
           .single(),
         supabase
@@ -127,7 +127,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       const mappedProfile: UserProfile = {
         id: p.id,
         name: p.name,
-        email: p.email,
+        email: currentUser.email,
         avatarUrl: p.avatar_url || '',
         bio: p.bio || '',
         location: p.location || '',
@@ -184,7 +184,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    const extByMime: Record<string, string> = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+    };
+    const ext = extByMime[file.type];
+    if (!ext) {
       setProfileFormError('Please select a PNG, JPG, or WebP image.');
       return;
     }
@@ -196,7 +202,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setUploadingAvatar(true);
     setProfileFormError('');
     try {
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
       const filePath = `${currentUser.id}/avatar-${Date.now()}.${ext}`;
 
       const { error: uploadErr } = await supabase.storage
@@ -212,7 +217,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         .from('profiles')
         .update({ avatar_url: publicUrl })
         .eq('id', currentUser.id)
-        .select('id, name, email, avatar_url, bio, location, created_at')
+        .select('id, name, avatar_url, bio, location, created_at')
         .single();
 
       if (updateErr) throw updateErr;
@@ -220,7 +225,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       const updatedUser: UserProfile = {
         id: updatedRow.id,
         name: updatedRow.name,
-        email: updatedRow.email,
+        email: currentUser.email,
         avatarUrl: updatedRow.avatar_url || '',
         bio: updatedRow.bio || '',
         location: updatedRow.location || '',
@@ -253,7 +258,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           bio: editBio.trim(),
         })
         .eq('id', currentUser.id)
-        .select('id, name, email, avatar_url, bio, location, created_at')
+        .select('id, name, avatar_url, bio, location, created_at')
         .single();
 
       if (updateErr) throw updateErr;
@@ -261,7 +266,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       const updatedUser: UserProfile = {
         id: updatedRow.id,
         name: updatedRow.name,
-        email: updatedRow.email,
+        email: currentUser.email,
         avatarUrl: updatedRow.avatar_url || '',
         bio: updatedRow.bio || '',
         location: updatedRow.location || '',

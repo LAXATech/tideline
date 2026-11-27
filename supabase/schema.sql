@@ -20,11 +20,8 @@ create policy "Authenticated users can view profiles"
   to authenticated
   using (true);
 
+-- Profiles are created by the auth trigger, so clients never need INSERT.
 drop policy if exists "Users can insert their own profile" on public.profiles;
-create policy "Users can insert their own profile"
-  on public.profiles for insert
-  to authenticated
-  with check (auth.uid() = id);
 
 drop policy if exists "Users can update their own profile" on public.profiles;
 create policy "Users can update their own profile"
@@ -57,6 +54,31 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- Backfill profiles for users created before this schema was applied.
+insert into public.profiles (id, name, email)
+select
+  u.id,
+  coalesce(
+    nullif(trim(u.raw_user_meta_data ->> 'name'), ''),
+    split_part(coalesce(u.email, ''), '@', 1),
+    'Angler'
+  ),
+  coalesce(u.email, '')
+from auth.users u
+on conflict (id) do nothing;
+
+-- Column-level privileges: never expose other users' email addresses, and only
+-- allow clients to edit safe profile fields. Email is owned by Supabase Auth;
+-- id/created_at are immutable.
+revoke select, insert, update on public.profiles from anon;
+revoke select on public.profiles from authenticated;
+revoke insert, update on public.profiles from authenticated;
+
+grant select (id, name, avatar_url, bio, location, created_at)
+  on public.profiles to authenticated;
+grant update (name, avatar_url, bio, location)
+  on public.profiles to authenticated;
 
 
 -- 2. POSTS TABLE
@@ -122,6 +144,14 @@ create policy "Users can delete only their own posts"
   to authenticated
   using (auth.uid() = user_id);
 
+-- Keep ownership and timestamps server-controlled. Clients may only write the
+-- user-editable columns.
+revoke insert, update on public.posts from anon, authenticated;
+grant insert (user_id, title, location, description, fishing_date, fishing_time)
+  on public.posts to authenticated;
+grant update (title, location, description, fishing_date, fishing_time)
+  on public.posts to authenticated;
+
 
 -- 3. POST INTERESTS TABLE
 create table if not exists public.post_interests (
@@ -155,6 +185,9 @@ create policy "Users can remove their own interest"
   to authenticated
   using (auth.uid() = user_id);
 
+revoke insert on public.post_interests from anon, authenticated;
+grant insert (post_id, user_id) on public.post_interests to authenticated;
+
 
 -- 4. NOTIFICATIONS TABLE
 create table if not exists public.notifications (
@@ -179,11 +212,10 @@ create policy "Users can view their own notifications"
   to authenticated
   using (auth.uid() = user_id);
 
+-- Notifications are written only by trusted database triggers, never by clients,
+-- so users cannot forge or spam notifications for other accounts.
 drop policy if exists "Users can create notifications for actions they perform" on public.notifications;
-create policy "Users can create notifications for actions they perform"
-  on public.notifications for insert
-  to authenticated
-  with check (auth.uid() = actor_id);
+revoke insert on public.notifications from anon, authenticated;
 
 drop policy if exists "Users can mark their own notifications read" on public.notifications;
 create policy "Users can mark their own notifications read"
@@ -191,6 +223,66 @@ create policy "Users can mark their own notifications read"
   to authenticated
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+revoke update on public.notifications from anon, authenticated;
+grant update (is_read) on public.notifications to authenticated;
+
+create or replace function public.notify_post_interested()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  owner_id uuid;
+  post_title text;
+  post_location text;
+  actor_name text;
+begin
+  select p.user_id, p.title, p.location
+    into owner_id, post_title, post_location
+  from public.posts p
+  where p.id = new.post_id;
+
+  if owner_id is null or owner_id = new.user_id then
+    return new;
+  end if;
+
+  -- Collapse rapid interest toggling into at most one notification per day.
+  if exists (
+    select 1
+    from public.notifications n
+    where n.user_id = owner_id
+      and n.actor_id = new.user_id
+      and n.post_id = new.post_id
+      and n.created_at > now() - interval '1 day'
+  ) then
+    return new;
+  end if;
+
+  select name into actor_name from public.profiles where id = new.user_id;
+
+  insert into public.notifications (user_id, actor_id, post_id, title, body)
+  values (
+    owner_id,
+    new.user_id,
+    new.post_id,
+    coalesce(nullif(trim(actor_name), ''), 'An angler') || ' showed interest',
+    coalesce(nullif(trim(actor_name), ''), 'An angler') || ' is interested in "' ||
+      coalesce(post_title, 'your trip') || '"' ||
+      case
+        when post_location is null or trim(post_location) = '' then '.'
+        else ' at ' || post_location || '.'
+      end
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_post_interest_created on public.post_interests;
+create trigger on_post_interest_created
+  after insert on public.post_interests
+  for each row execute procedure public.notify_post_interested();
 
 
 -- 5. MESSAGES TABLE (Private 1-to-1 Chat)
@@ -225,11 +317,32 @@ create policy "Users can send messages only as themselves"
   to authenticated
   with check (auth.uid() = sender_id and sender_id <> receiver_id);
 
+revoke insert on public.messages from anon, authenticated;
+grant insert (
+  sender_id,
+  receiver_id,
+  post_id,
+  kind,
+  message,
+  location_text,
+  contact_info
+) on public.messages to authenticated;
+
 
 -- 6. AVATARS STORAGE BUCKET
-insert into storage.buckets (id, name, public)
-values ('avatars', 'avatars', true)
-on conflict (id) do nothing;
+-- Enforce image-only uploads and a 2 MB cap at the storage layer (not just in the UI).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'avatars',
+  'avatars',
+  true,
+  2097152,
+  array['image/png', 'image/jpeg', 'image/webp']
+)
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "Public can view avatars" on storage.objects;
 create policy "Public can view avatars"
@@ -274,3 +387,6 @@ begin
   alter publication supabase_realtime add table public.messages;
 exception when duplicate_object then null;
 end $$;
+
+-- Ask PostgREST to refresh its schema cache after the privilege changes above.
+notify pgrst, 'reload schema';
