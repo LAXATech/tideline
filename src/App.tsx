@@ -510,11 +510,34 @@ export function App() {
     }
   }, []);
 
+  // Receiver's client confirms pickup: 'sent' -> 'delivered'. Never downgrades 'seen'.
+  const markMessagesDelivered = useCallback(
+    async (ids: string[]) => {
+      if (!userId || ids.length === 0) return;
+      const { data, error } = await supabase
+        .from('messages')
+        .update({ status: 'delivered' })
+        .in('id', ids)
+        .eq('receiver_id', userId)
+        .eq('status', 'sent')
+        .select('id');
+      if (error || !data) return;
+      const ok = new Set(data.map((r: { id: string }) => r.id));
+      if (ok.size === 0) return;
+      setMessages((prev) =>
+        prev.map((m) => (ok.has(m.id) && m.status === 'sent' ? { ...m, status: 'delivered' } : m))
+      );
+    },
+    [userId]
+  );
+
   const loadMessages = useCallback(async () => {
     if (!userId) return;
     const { data, error } = await supabase
       .from('messages')
-      .select('id, sender_id, receiver_id, post_id, kind, message, location_text, contact_info, created_at')
+      .select(
+        'id, sender_id, receiver_id, post_id, kind, message, location_text, contact_info, status, read_at, created_at'
+      )
       .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
       .order('created_at', { ascending: false })
       .limit(INITIAL_MESSAGES_LIMIT);
@@ -533,9 +556,18 @@ export function App() {
         message: m.message,
         locationText: m.location_text,
         contactInfo: m.contact_info,
+        status: (m.status as ChatMessage['status']) || 'sent',
+        readAt: m.read_at,
         createdAt: m.created_at,
       }));
     setMessages(mapped);
+
+    const justArrived = mapped
+      .filter((m) => m.receiverId === userId && m.status === 'sent')
+      .map((m) => m.id);
+    if (justArrived.length > 0) {
+      void markMessagesDelivered(justArrived);
+    }
 
     const missingPeerIds = Array.from(
       new Set(mapped.map((m) => (m.senderId === userId ? m.receiverId : m.senderId)))
@@ -559,7 +591,7 @@ export function App() {
         setPeerProfiles((prev) => ({ ...prev, ...nextMap }));
       }
     }
-  }, [userId]);
+  }, [markMessagesDelivered, userId]);
 
   const appendMessage = useCallback(
     (msg: ChatMessage) => {
@@ -576,7 +608,7 @@ export function App() {
     if (!userId) return;
     const { data, error } = await supabase
       .from('notifications')
-      .select('id, user_id, actor_id, post_id, title, body, is_read, created_at')
+      .select('id, user_id, actor_id, post_id, title, body, type, is_read, created_at')
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(25);
@@ -590,6 +622,7 @@ export function App() {
         postId: n.post_id,
         title: n.title,
         body: n.body,
+        type: n.type || 'interest',
         isRead: n.is_read,
         createdAt: n.created_at,
       }))
@@ -617,6 +650,17 @@ export function App() {
       void loadPosts();
     }
   }, [userId, loadPosts]);
+
+  // Merge a receipt UPDATE (delivered/seen) for a message already in local state.
+  const applyReceiptUpdate = useCallback((raw: unknown) => {
+    const row = raw as { id?: string; status?: string; read_at?: string | null };
+    if (!row.id || !row.status) return;
+    const status = row.status as ChatMessage['status'];
+    const readAt = row.read_at ?? null;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === row.id ? { ...m, status, readAt } : m))
+    );
+  }, []);
 
   // Scoped Supabase Realtime subscriptions (filtered per user to avoid 5,000-client broadcast storms)
   useEffect(() => {
@@ -650,6 +694,7 @@ export function App() {
             post_id: string | null;
             title: string;
             body: string;
+            type: string | null;
             is_read: boolean;
             created_at: string;
           };
@@ -660,6 +705,7 @@ export function App() {
             postId: row.post_id,
             title: row.title,
             body: row.body,
+            type: row.type || 'interest',
             isRead: row.is_read,
             createdAt: row.created_at,
           };
@@ -685,6 +731,8 @@ export function App() {
             message: string;
             location_text: string | null;
             contact_info: string | null;
+            status: string;
+            read_at: string | null;
             created_at: string;
           };
           appendMessage({
@@ -696,23 +744,75 @@ export function App() {
             message: m.message,
             locationText: m.location_text,
             contactInfo: m.contact_info,
+            status: (m.status as ChatMessage['status']) || 'sent',
+            readAt: m.read_at,
             createdAt: m.created_at,
           });
+          // This client is the receiver, so the message is in hand: confirm delivery.
+          void markMessagesDelivered([m.id]);
         }
+      )
+      // Receipt changes on rows I sent (peer marked delivered/seen) and on rows I
+      // received (my own updates echoed, e.g. other tab), so ticks stay live.
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `sender_id=eq.${userId}`,
+        },
+        (payload) => applyReceiptUpdate(payload.new)
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `receiver_id=eq.${userId}`,
+        },
+        (payload) => applyReceiptUpdate(payload.new)
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, appendMessage, showToast]);
+  }, [userId, appendMessage, applyReceiptUpdate, markMessagesDelivered, showToast]);
+
+  // While a conversation is open, incoming messages in it flip to 'seen'.
+  useEffect(() => {
+    if (!userId || activeTab !== 'chat' || !activePeer || !mobileChatThreadOpen) return;
+    const unseenIds = messages
+      .filter(
+        (m) => m.receiverId === userId && m.senderId === activePeer.id && m.status !== 'seen'
+      )
+      .map((m) => m.id);
+    if (unseenIds.length === 0) return;
+
+    const seenAt = new Date().toISOString();
+    setMessages((prev) =>
+      prev.map((m) => (unseenIds.includes(m.id) ? { ...m, status: 'seen', readAt: seenAt } : m))
+    );
+    void supabase
+      .from('messages')
+      .update({ status: 'seen', read_at: seenAt })
+      .in('id', unseenIds)
+      .eq('receiver_id', userId)
+      .select('id');
+  }, [userId, activeTab, activePeer, mobileChatThreadOpen, messages]);
 
   const conversations: ConversationSummary[] = useMemo(() => {
     if (!currentUser) return [];
     const byPeer = new Map<string, ConversationSummary>();
+    const unreadByPeer = new Map<string, number>();
 
     for (const m of messages) {
       const peerId = m.senderId === currentUser.id ? m.receiverId : m.senderId;
+      if (m.receiverId === currentUser.id && m.status !== 'seen') {
+        unreadByPeer.set(peerId, (unreadByPeer.get(peerId) || 0) + 1);
+      }
       const peer = peerProfiles[peerId] || {
         id: peerId,
         name: 'Angler',
@@ -723,6 +823,7 @@ export function App() {
         peer,
         lastMessage: m,
         relatedPostTitle: null,
+        unreadCount: unreadByPeer.get(peerId) || 0,
         updatedAt: m.createdAt,
       });
     }
@@ -732,6 +833,7 @@ export function App() {
         peer: activePeer,
         lastMessage: null,
         relatedPostTitle: activeRelatedPostTitle,
+        unreadCount: unreadByPeer.get(activePeer.id) || 0,
         updatedAt: new Date().toISOString(),
       });
     }
@@ -744,6 +846,14 @@ export function App() {
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.isRead).length,
     [notifications]
+  );
+
+  const totalUnreadMessages = useMemo(
+    () =>
+      currentUser
+        ? messages.filter((m) => m.receiverId === currentUser.id && m.status !== 'seen').length
+        : 0,
+    [currentUser, messages]
   );
 
   const displayedFeedItems: RankedFeedItem[] = useMemo(() => {
@@ -967,6 +1077,11 @@ export function App() {
               onClick={() => setActiveTab('chat')}
             >
               <MessageSquare size={15} /> Chat
+              {totalUnreadMessages > 0 && (
+                <span className="nav-badge">
+                  {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1286,7 +1401,14 @@ export function App() {
             setActiveTab('chat');
           }}
         >
-          <MessageSquare size={20} />
+          <span style={{ position: 'relative', display: 'inline-flex' }}>
+            <MessageSquare size={20} />
+            {totalUnreadMessages > 0 && (
+              <span className="mobile-nav-badge">
+                {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
+              </span>
+            )}
+          </span>
           <span>Chat</span>
         </button>
 

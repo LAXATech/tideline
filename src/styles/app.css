@@ -652,6 +652,9 @@ a {
 }
 
 .msg-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
   color: var(--ink-mist);
   margin-top: 4px;

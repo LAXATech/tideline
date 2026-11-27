@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Contact, Mail, MapPin, MessageSquare, Phone, Send, X } from 'lucide-react';
+import { Check, CheckCheck, ChevronLeft, Contact, Mail, MapPin, MessageSquare, Phone, Send, X } from 'lucide-react';
 import { formatRelativeTime } from '../constants';
 import { supabase } from '../lib/supabase';
 import { ChatMessage, ChatPeer, ConversationSummary, UserProfile } from '../types';
@@ -17,6 +17,17 @@ interface ChatWorkspaceProps {
   onMobileBack: () => void;
   onMessageSent: (msg: ChatMessage) => void;
   onToast: (msg: string) => void;
+}
+
+function StatusTicks({ status, mine }: { status: ChatMessage['status']; mine: boolean }) {
+  if (!mine) return null;
+  const label = status === 'seen' ? 'Seen' : status === 'delivered' ? 'Delivered' : 'Sent';
+  const color = status === 'seen' ? '#176A6E' : 'var(--ink-mist)';
+  return (
+    <span title={label} aria-label={label} style={{ display: 'inline-flex', color }}>
+      {status === 'sent' ? <Check size={13} /> : <CheckCheck size={13} />}
+    </span>
+  );
 }
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
@@ -83,7 +94,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           location_text: extra.locationText || null,
           contact_info: extra.contactInfo || null,
         })
-        .select('id, sender_id, receiver_id, post_id, kind, message, location_text, contact_info, created_at')
+        .select('id, sender_id, receiver_id, post_id, kind, message, location_text, contact_info, status, read_at, created_at')
         .single();
       if (insertErr || !insertedRow) throw insertErr || new Error('Message not saved');
 
@@ -96,6 +107,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         message: insertedRow.message,
         locationText: insertedRow.location_text,
         contactInfo: insertedRow.contact_info,
+        status: (insertedRow.status as ChatMessage['status']) || 'sent',
+        readAt: insertedRow.read_at,
         createdAt: insertedRow.created_at,
       });
       if (kind === 'text') setDraft('');
@@ -174,9 +187,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 />
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <strong style={{ fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <strong
+                      style={{
+                        fontSize: 14,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        fontWeight: conv.unreadCount > 0 ? 800 : 700,
+                      }}
+                    >
                       {conv.peer.name}
                     </strong>
+                    {conv.unreadCount > 0 && (
+                      <span className="nav-badge" style={{ flexShrink: 0 }}>
+                        {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                      </span>
+                    )}
                   </div>
                   {conv.lastMessage && (
                     <div
@@ -300,7 +326,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </div>
                     )}
 
-                    <span className="msg-time">{formatRelativeTime(m.createdAt)}</span>
+                    <span className="msg-time">
+                      {formatRelativeTime(m.createdAt)}
+                      <StatusTicks status={m.status} mine={mine} />
+                    </span>
                   </div>
                 );
               })}

@@ -44,6 +44,8 @@ export interface ChatPeer {
   avatarUrl: string;
 }
 
+export type MessageStatus = 'sent' | 'delivered' | 'seen';
+
 export interface ChatMessage {
   id: string;
   senderId: string;
@@ -53,6 +55,8 @@ export interface ChatMessage {
   message: string;
   locationText: string | null;
   contactInfo: string | null;
+  status: MessageStatus;
+  readAt: string | null;
   createdAt: string;
 }
 
@@ -60,6 +64,7 @@ export interface ConversationSummary {
   peer: ChatPeer;
   lastMessage: ChatMessage | null;
   relatedPostTitle: string | null;
+  unreadCount: number;
   updatedAt: string;
 }
 
@@ -70,6 +75,7 @@ export interface AppNotification {
   postId: string | null;
   title: string;
   body: string;
+  type: string;
   isRead: boolean;
   createdAt: string;
 }

@@ -197,9 +197,13 @@ create table if not exists public.notifications (
   post_id uuid references public.posts (id) on delete cascade,
   title text not null,
   body text not null,
+  type text not null default 'interest',
   is_read boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+-- Upgrade older databases that predate the notification type column.
+alter table public.notifications add column if not exists type text not null default 'interest';
 
 create index if not exists idx_notifications_user_id on public.notifications (user_id, created_at desc);
 create index if not exists idx_notifications_user_unread on public.notifications (user_id, is_read, created_at desc);
@@ -295,13 +299,28 @@ create table if not exists public.messages (
   message text not null check (char_length(trim(message)) > 0),
   location_text text,
   contact_info text,
+  -- Delivery receipts: 'sent' -> 'delivered' (receiver's client picked it up) -> 'seen' (receiver opened the chat)
+  status text not null default 'sent',
+  read_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+-- Upgrade older databases that predate the receipt columns.
+alter table public.messages add column if not exists status text not null default 'sent';
+alter table public.messages add column if not exists read_at timestamptz;
+
+do $$
+begin
+  alter table public.messages
+    add constraint messages_status_check check (status in ('sent', 'delivered', 'seen'));
+exception when duplicate_object then null;
+end $$;
 
 create index if not exists idx_messages_sender_receiver on public.messages (sender_id, receiver_id, created_at);
 create index if not exists idx_messages_receiver_sender on public.messages (receiver_id, sender_id, created_at);
 create index if not exists idx_messages_receiver_created on public.messages (receiver_id, created_at desc);
 create index if not exists idx_messages_sender_created on public.messages (sender_id, created_at desc);
+create index if not exists idx_messages_receiver_unread on public.messages (receiver_id, created_at desc) where status <> 'seen';
 
 alter table public.messages enable row level security;
 
@@ -327,6 +346,38 @@ grant insert (
   location_text,
   contact_info
 ) on public.messages to authenticated;
+
+-- Only the receiver may advance receipts, and only on the receipt columns.
+drop policy if exists "Users can update receipts of messages they receive" on public.messages;
+create policy "Users can update receipts of messages they receive"
+  on public.messages for update
+  to authenticated
+  using (auth.uid() = receiver_id)
+  with check (auth.uid() = receiver_id);
+
+revoke update on public.messages from anon, authenticated;
+grant update (status, read_at) on public.messages to authenticated;
+
+-- Keep receipt timestamps consistent with the status the client writes.
+create or replace function public.set_message_read_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.status = 'seen' and new.read_at is null then
+    new.read_at = now();
+  end if;
+  if new.status <> 'seen' then
+    new.read_at = null;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists set_messages_read_at on public.messages;
+create trigger set_messages_read_at
+  before update on public.messages
+  for each row execute procedure public.set_message_read_at();
 
 
 -- 6. AVATARS STORAGE BUCKET

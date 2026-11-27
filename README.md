@@ -42,9 +42,12 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 - In-app notification bell with unread badge.
 - Realtime inserts for your own notifications (`notifications` table filtered by `user_id`).
 - Mark a single notification read (and jump to its post) or mark all as read.
+- Each notification carries a `type` (currently `interest`) so future kinds can be styled differently.
 
 ### 1-to-1 Private Chat
 - Conversation list derived from messages, grouped by peer, with last message, related post title, and sorting by recency.
+- Unread badges: per-conversation count in the sidebar plus a total badge on the Chat tab (desktop and mobile).
+- Read receipts on your own messages: `sent` (✓) → `delivered` (✓✓, the receiver's client picked it up) → `seen` (colored ✓✓, the receiver opened the chat), synced live via Realtime.
 - Realtime incoming messages via Supabase Realtime (filtered per user).
 - Send text messages, share a location, or share contact info (typed message kinds: `text`, `location_share`, `contact_share`).
 - Optional relation to a post, so a chat can be started from a trip.
@@ -61,7 +64,7 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 - Responsive layout with desktop and mobile navigation, mobile create button, and safe-area viewport support.
 - Lazy-loaded heavy components (`Suspense` + `lazy`) and Vite manual vendor chunks (`react`, `supabase`, `lucide`).
 - Accessible dialogs (`role="dialog"`, `aria-modal`, labels) and ARIA labels on icon buttons.
-- **Security**: Row Level Security on all tables, column-level privileges that keep email addresses private, server-side notification creation (clients cannot forge or spam notifications), image-only and 2 MB-limited avatar uploads, quoted search filters, and messages readable only by sender/receiver. Production builds also inject a Content-Security-Policy.
+- **Security**: Row Level Security on all tables, column-level privileges that keep email addresses private, server-side notification creation (clients cannot forge or spam notifications), image-only and 2 MB-limited avatar uploads, quoted search filters, and messages readable only by sender/receiver. Message receipts are write-once from the receiver's side: only `status`/`read_at` are grantable, only the receiver's role passes RLS, and a status check constraint plus a trigger keep `read_at` consistent. Production builds also inject a Content-Security-Policy.
 - Realtime subscriptions are scoped per user to avoid broadcast storms.
 
 ## Prerequisites
@@ -96,9 +99,12 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
    - Row Level Security policies and column-level privileges for every table
    - The public `avatars` storage bucket (PNG/JPEG/WebP, max 2 MB) and its policies
    - Server-side notification generation and Realtime publication for posts, interests, notifications, and messages
+   - Message delivery receipts (`messages.status`, `messages.read_at`) with the receiver-only update policy
    - A profile backfill for users created before the schema was applied
 
-   > Already have a project? Re-run the latest `supabase/schema.sql`. It is idempotent and will apply the security fixes (email privacy, notification lockdown, storage limits).
+   > Already have a project? Re-run the latest `supabase/schema.sql`. It is idempotent and will apply the security fixes (email privacy, notification lockdown, storage limits) and any newer columns such as the message receipt fields.
+   >
+   > **Order matters:** the frontend reads `messages.status`/`read_at` and `notifications.type`, so run `supabase/schema.sql` in the SQL Editor **before** deploying a build that expects those columns.
 
 4. **Start the app**
    ```bash
