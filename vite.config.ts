@@ -42,8 +42,22 @@ function securityMetaPlugin(supabaseUrl?: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, '.', '');
+  const supabaseUrl = (env.VITE_SUPABASE_URL || '').trim();
+  const supabaseKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+  if (
+    command === 'build' &&
+    (!supabaseUrl ||
+      !supabaseKey ||
+      supabaseUrl.includes('your-project-ref') ||
+      /your-supabase|your-anon|placeholder/i.test(supabaseKey))
+  ) {
+    throw new Error(
+      'Missing or placeholder Supabase configuration. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the build environment (for Vercel: Project Settings → Environment Variables, Production and Preview), then redeploy.'
+    );
+  }
 
   return {
     plugins: [react(), securityMetaPlugin(env.VITE_SUPABASE_URL)],

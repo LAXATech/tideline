@@ -110,6 +110,20 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 
    By default Supabase requires email confirmation. Either confirm the signup email, or disable **Confirm email** under Supabase Dashboard → Authentication → Providers → Email for quicker local testing.
 
+## Deploy on Vercel
+
+1. Import the repo in Vercel. The Vite preset is detected automatically (build `npm run build`, output `dist`).
+2. Open **Project Settings → Environment Variables** and add:
+   - `VITE_SUPABASE_URL` — your project URL, e.g. `https://abcdefghijkl.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY` — your publishable/anon key from Supabase → Project Settings → API
+   - Enable both for **Production** and **Preview**.
+3. **Redeploy** after adding or changing the variables. Vite inlines `VITE_*` values at build time, so saving them in Vercel is not enough — you must trigger a new deployment.
+4. In Supabase → **Authentication → URL Configuration**, set **Site URL** to your Vercel domain and add the same domain to **Redirect URLs** (needed for confirmation emails and password recovery links).
+
+If the deployed app says **"Configuration required"**, the build still contains the example placeholder or the variables were not available to the build. Correct the values in Vercel and redeploy. Builds also fail intentionally when these variables are missing or contain the example placeholders, so a broken deployment cannot be published.
+
+> `your-project-ref.supabase.co` / `ERR_NAME_NOT_RESOLVED` in the browser console means `VITE_SUPABASE_URL` is still the example value, not your real project URL.
+
 ## Scripts
 
 - `npm run dev` — start the Vite dev server
