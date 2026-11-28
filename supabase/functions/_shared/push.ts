@@ -5,7 +5,7 @@ export interface DeliveryEvent {
   id: string;
   event_key: string;
   user_id: string;
-  kind: 'interest' | 'message' | 'trip_reminder';
+  kind: 'interest' | 'message' | 'trip_reminder' | 'announcement';
   title: string;
   body: string;
   target_url: string;

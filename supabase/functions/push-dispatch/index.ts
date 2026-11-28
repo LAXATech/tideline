@@ -20,7 +20,14 @@ Deno.serve(async (request) => {
     return jsonResponse(401, { error: 'Unauthorized' });
   }
 
-  let body: { event_id?: unknown; mode?: unknown };
+  let body: {
+    event_id?: unknown;
+    mode?: unknown;
+    announcement_key?: unknown;
+    title?: unknown;
+    body?: unknown;
+    target_url?: unknown;
+  };
   try {
     body = await request.json();
   } catch {
@@ -29,6 +36,27 @@ Deno.serve(async (request) => {
 
   try {
     const client = adminClient();
+    if (body.mode === 'broadcast_announcement') {
+      if (
+        typeof body.announcement_key !== 'string' || !body.announcement_key.trim() ||
+        typeof body.title !== 'string' || !body.title.trim() ||
+        typeof body.body !== 'string' || !body.body.trim()
+      ) {
+        return jsonResponse(400, { error: 'announcement_key, title, and body are required' });
+      }
+      const targetUrl = typeof body.target_url === 'string' && body.target_url.startsWith('/')
+        ? body.target_url
+        : '/';
+      const { data: queuedCount, error: broadcastError } = await client.rpc('broadcast_announcement', {
+        p_announcement_key: body.announcement_key.trim(),
+        p_title: body.title.trim(),
+        p_body: body.body.trim(),
+        p_target_url: targetUrl,
+      });
+      if (broadcastError) throw broadcastError;
+      return jsonResponse(200, { broadcasted: queuedCount ?? 0 });
+    }
+
     if (body.mode === 'scheduled') {
       await enqueueDueTripReminders(client);
       await client.from('push_delivery_events').delete()

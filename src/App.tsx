@@ -63,6 +63,14 @@ const MAX_SEARCH_LENGTH = 80;
 
 type Tab = 'feed' | 'chat' | 'profile';
 
+interface NavHistoryState {
+  tidelineNav: true;
+  tab: Tab;
+  viewingProfileId: string | null;
+  mobileChatThreadOpen: boolean;
+  peerId: string | null;
+}
+
 // PostgREST `or` filters are a mini-language, so user input must be normalized
 // and quoted before interpolation to avoid injecting extra filter clauses.
 function sanitizeSearchTerm(value: string): string {
@@ -122,6 +130,68 @@ export function App() {
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? '' : prev));
     }, 3200);
+  }, []);
+
+  const navigateTo = useCallback(
+    (next: Omit<NavHistoryState, 'tidelineNav'>, options?: { replace?: boolean }) => {
+      const current = window.history.state as NavHistoryState | null;
+      const isSame =
+        current?.tidelineNav === true &&
+        current.tab === next.tab &&
+        current.viewingProfileId === next.viewingProfileId &&
+        current.mobileChatThreadOpen === next.mobileChatThreadOpen &&
+        current.peerId === next.peerId;
+
+      setActiveTab(next.tab);
+      setViewingProfileId(next.viewingProfileId);
+      setMobileChatThreadOpen(next.mobileChatThreadOpen);
+
+      if (!isSame) {
+        const nextState: NavHistoryState = { tidelineNav: true, ...next };
+        if (options?.replace) {
+          window.history.replaceState(nextState, '');
+        } else {
+          window.history.pushState(nextState, '');
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const current = window.history.state as NavHistoryState | null;
+    if (!current?.tidelineNav) {
+      window.history.replaceState(
+        {
+          tidelineNav: true,
+          tab: 'feed',
+          viewingProfileId: null,
+          mobileChatThreadOpen: false,
+          peerId: null,
+        } satisfies NavHistoryState,
+        ''
+      );
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as NavHistoryState | null;
+      if (state?.tidelineNav) {
+        setActiveTab(state.tab);
+        setViewingProfileId(state.viewingProfileId);
+        setMobileChatThreadOpen(state.mobileChatThreadOpen);
+        if (state.peerId) {
+          const peer = peerProfilesRef.current[state.peerId];
+          if (peer) setActivePeer(peer);
+        }
+      } else {
+        setActiveTab('feed');
+        setViewingProfileId(null);
+        setMobileChatThreadOpen(false);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   const applySession = useCallback((session: Session | null) => {
@@ -1028,8 +1098,12 @@ export function App() {
     setActivePeer(peer);
     setActiveRelatedPostTitle(relatedPost?.title || null);
     setActiveRelatedPostId(relatedPost?.id || null);
-    setMobileChatThreadOpen(true);
-    setActiveTab('chat');
+    navigateTo({
+      tab: 'chat',
+      viewingProfileId: null,
+      mobileChatThreadOpen: true,
+      peerId: peer.id,
+    });
   };
 
   const handleLogout = async () => {
@@ -1040,7 +1114,10 @@ export function App() {
     } finally {
       clearGeoCache();
       setCurrentUser(null);
-      setActiveTab('feed');
+      navigateTo(
+        { tab: 'feed', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null },
+        { replace: true }
+      );
       showToast('Signed out');
     }
   };
@@ -1057,7 +1134,7 @@ export function App() {
     }
     setShowNotifications(false);
     if (notif.postId) {
-      setActiveTab('feed');
+      navigateTo({ tab: 'feed', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null });
       setDetailPostId(notif.postId);
     }
   };
@@ -1222,14 +1299,23 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${activeTab === 'feed' ? 'active' : ''}`}
-              onClick={() => setActiveTab('feed')}
+              onClick={() =>
+                navigateTo({ tab: 'feed', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null })
+              }
             >
               <Waves size={15} /> Feed
             </button>
             <button
               type="button"
               className={`nav-tab ${activeTab === 'chat' ? 'active' : ''}`}
-              onClick={() => setActiveTab('chat')}
+              onClick={() =>
+                navigateTo({
+                  tab: 'chat',
+                  viewingProfileId: null,
+                  mobileChatThreadOpen: false,
+                  peerId: null,
+                })
+              }
             >
               <MessageSquare size={15} /> Chat
               {totalUnreadMessages > 0 && (
@@ -1241,10 +1327,9 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${activeTab === 'profile' ? 'active' : ''}`}
-              onClick={() => {
-                setViewingProfileId(null);
-                setActiveTab('profile');
-              }}
+              onClick={() =>
+                navigateTo({ tab: 'profile', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null })
+              }
             >
               <User size={15} /> Profile
             </button>
@@ -1507,15 +1592,31 @@ export function App() {
                 setActivePeer(peer);
                 setActiveRelatedPostTitle(relatedTitle || null);
                 setActiveRelatedPostId(null);
-                setMobileChatThreadOpen(true);
+                navigateTo({
+                  tab: 'chat',
+                  viewingProfileId: null,
+                  mobileChatThreadOpen: true,
+                  peerId: peer.id,
+                });
                 void markConversationRead(peer.id);
               }}
-              onMobileBack={() => setMobileChatThreadOpen(false)}
+              onMobileBack={() => {
+                const state = window.history.state as NavHistoryState | null;
+                if (state?.tidelineNav && state.mobileChatThreadOpen) {
+                  window.history.back();
+                } else {
+                  setMobileChatThreadOpen(false);
+                }
+              }}
               onMessageSent={appendMessage}
               onToast={showToast}
               onViewProfile={(peerId) => {
-                setViewingProfileId(peerId);
-                setActiveTab('profile');
+                navigateTo({
+                  tab: 'profile',
+                  viewingProfileId: peerId,
+                  mobileChatThreadOpen: false,
+                  peerId: null,
+                });
               }}
             />
           </Suspense>
@@ -1556,7 +1657,9 @@ export function App() {
         <button
           type="button"
           className={`mobile-nav-item ${activeTab === 'feed' ? 'active' : ''}`}
-          onClick={() => setActiveTab('feed')}
+          onClick={() =>
+            navigateTo({ tab: 'feed', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null })
+          }
         >
           <Waves size={20} />
           <span>Feed</span>
@@ -1565,10 +1668,9 @@ export function App() {
         <button
           type="button"
           className={`mobile-nav-item ${activeTab === 'chat' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileChatThreadOpen(false);
-            setActiveTab('chat');
-          }}
+          onClick={() =>
+            navigateTo({ tab: 'chat', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null })
+          }
         >
           <span style={{ position: 'relative', display: 'inline-flex' }}>
             <MessageSquare size={20} />
@@ -1584,10 +1686,9 @@ export function App() {
         <button
           type="button"
           className={`mobile-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
-          onClick={() => {
-            setViewingProfileId(null);
-            setActiveTab('profile');
-          }}
+          onClick={() =>
+            navigateTo({ tab: 'profile', viewingProfileId: null, mobileChatThreadOpen: false, peerId: null })
+          }
         >
           <User size={20} />
           <span>Profile</span>

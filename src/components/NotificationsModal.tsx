@@ -42,17 +42,36 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [isAppInstalled, setIsAppInstalled] = useState(false);
 
   useEffect(() => {
+    const standaloneQuery = window.matchMedia('(display-mode: standalone)');
+    const updateInstalledState = () => {
+      const isIOSStandalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsAppInstalled(standaloneQuery.matches || isIOSStandalone);
+    };
+    const handleAppInstalled = () => {
+      setIsAppInstalled(true);
+      setInstallPrompt(null);
+      window.__tidelineInstallPrompt = undefined;
+    };
     const handleInstallPrompt = (event: Event) => {
       const promptEvent = window.__tidelineInstallPrompt || (event as InstallPromptEvent);
       setInstallPrompt(promptEvent as InstallPromptEvent);
     };
+
+    updateInstalledState();
+    standaloneQuery.addEventListener('change', updateInstalledState);
+    window.addEventListener('appinstalled', handleAppInstalled);
     if (window.__tidelineInstallPrompt) {
       setInstallPrompt(window.__tidelineInstallPrompt as InstallPromptEvent);
     }
     window.addEventListener('tideline-install-available', handleInstallPrompt);
-    return () => window.removeEventListener('tideline-install-available', handleInstallPrompt);
+    return () => {
+      standaloneQuery.removeEventListener('change', updateInstalledState);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('tideline-install-available', handleInstallPrompt);
+    };
   }, []);
 
   useEffect(() => {
@@ -128,20 +147,19 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const handleInstallApp = async () => {
     if (!installPrompt) return;
     await installPrompt.prompt();
-    await installPrompt.userChoice;
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') setIsAppInstalled(true);
     window.__tidelineInstallPrompt = undefined;
     setInstallPrompt(null);
   };
 
   const capabilityError = pushCapabilityError();
-  const isPushSetUp = !capabilityError && pushSubscribed && pushPreferences.enabled;
 
   const deviceNotificationsCard = (
     <section
       className="post-card"
       style={{
-        marginTop: isPushSetUp ? 16 : 0,
-        marginBottom: isPushSetUp ? 0 : 16,
+        marginTop: 16,
         padding: 18,
       }}
       aria-label="Notification settings"
@@ -200,17 +218,19 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
       {pushError && <div className="error-banner" style={{ marginTop: 10 }}>{pushError}</div>}
 
-      <div style={{ borderTop: '1px solid var(--border-hairline)', marginTop: 14, paddingTop: 12 }}>
-        {installPrompt ? (
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleInstallApp}>
-            Install Tideline
-          </button>
-        ) : (
-          <p className="form-hint" style={{ margin: 0 }}>
-            To install, use your browser&apos;s “Install app” option. On iPhone/iPad, open Tideline in Safari and choose Share → Add to Home Screen.
-          </p>
-        )}
-      </div>
+      {!isAppInstalled && (
+        <div style={{ borderTop: '1px solid var(--border-hairline)', marginTop: 14, paddingTop: 12 }}>
+          {installPrompt ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleInstallApp}>
+              Install Tideline
+            </button>
+          ) : (
+            <p className="form-hint" style={{ margin: 0 }}>
+              To install, use your browser&apos;s “Install app” option. On iPhone/iPad, open Tideline in Safari and choose Share → Add to Home Screen.
+            </p>
+          )}
+        </div>
+      )}
     </section>
   );
 
@@ -240,8 +260,6 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             </button>
           </div>
         </div>
-
-        {!isPushSetUp && deviceNotificationsCard}
 
         {notifications.length === 0 ? (
           <div className="empty-state" style={{ padding: '28px 18px' }}>
@@ -278,7 +296,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
           </div>
         )}
 
-        {isPushSetUp && deviceNotificationsCard}
+        {deviceNotificationsCard}
 
         <section className="post-card" style={{ marginTop: 12, padding: 18 }} aria-label="Privacy and data rights">
           <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Privacy &amp; Your Data</h3>

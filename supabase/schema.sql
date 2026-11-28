@@ -752,7 +752,7 @@ create table if not exists public.push_delivery_events (
   id uuid primary key default gen_random_uuid(),
   event_key text not null unique,
   user_id uuid not null references auth.users (id) on delete cascade,
-  kind text not null check (kind in ('interest', 'message', 'trip_reminder')),
+  kind text not null check (kind in ('interest', 'message', 'trip_reminder', 'announcement')),
   title text not null,
   body text not null,
   target_url text not null default '/',
@@ -963,6 +963,185 @@ begin
     $job$
   );
 end $$;
+
+-- 9. ANNOUNCEMENTS & IDEMPOTENT PUSH BROADCASTS
+-- Upgrade older databases that predate the 'announcement' push kind.
+do $$
+declare
+  constraint_name text;
+begin
+  select c.conname into constraint_name
+  from pg_constraint c
+  where c.conrelid = 'public.push_delivery_events'::regclass
+    and c.contype = 'c'
+    and pg_get_constraintdef(c.oid) like '%trip_reminder%'
+    and pg_get_constraintdef(c.oid) not like '%announcement%';
+
+  if constraint_name is not null then
+    execute format('alter table public.push_delivery_events drop constraint %I', constraint_name);
+    alter table public.push_delivery_events
+      add constraint push_delivery_events_kind_check
+      check (kind in ('interest', 'message', 'trip_reminder', 'announcement'));
+  end if;
+end $$;
+
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  announcement_key text not null unique,
+  title text not null,
+  body text not null,
+  target_url text not null default '/',
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+alter table public.announcements enable row level security;
+revoke all on public.announcements from public, anon, authenticated;
+grant select, insert, update, delete on public.announcements to service_role;
+
+create table if not exists public.announcement_deliveries (
+  announcement_id uuid not null references public.announcements (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  delivered_at timestamptz not null default now(),
+  primary key (announcement_id, user_id)
+);
+
+alter table public.announcement_deliveries enable row level security;
+revoke all on public.announcement_deliveries from public, anon, authenticated;
+grant select, insert, update, delete on public.announcement_deliveries to service_role;
+
+create or replace function public.enqueue_announcements_for_user(p_user_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  ann record;
+  event_id uuid;
+  queued_count integer := 0;
+begin
+  if not exists (
+    select 1 from public.push_preferences pref
+    where pref.user_id = p_user_id and pref.enabled
+  ) then
+    return 0;
+  end if;
+
+  if not exists (
+    select 1 from public.push_subscriptions sub
+    where sub.user_id = p_user_id
+  ) then
+    return 0;
+  end if;
+
+  for ann in
+    select a.id, a.title, a.body, a.target_url
+    from public.announcements a
+    where a.active
+      and not exists (
+        select 1 from public.announcement_deliveries d
+        where d.announcement_id = a.id and d.user_id = p_user_id
+      )
+  loop
+    insert into public.announcement_deliveries (announcement_id, user_id)
+    values (ann.id, p_user_id)
+    on conflict (announcement_id, user_id) do nothing;
+
+    if found then
+      insert into public.push_delivery_events (event_key, user_id, kind, title, body, target_url)
+      values (
+        'announcement:' || ann.id::text || ':' || p_user_id::text,
+        p_user_id,
+        'announcement',
+        ann.title,
+        ann.body,
+        ann.target_url
+      )
+      on conflict (event_key) do nothing
+      returning id into event_id;
+
+      if event_id is not null then
+        perform public.invoke_push_dispatch(jsonb_build_object('event_id', event_id));
+        queued_count := queued_count + 1;
+      end if;
+    end if;
+  end loop;
+
+  return queued_count;
+end;
+$$;
+revoke all on function public.enqueue_announcements_for_user(uuid) from public, anon, authenticated;
+
+create or replace function public.broadcast_announcement(
+  p_announcement_key text,
+  p_title text,
+  p_body text,
+  p_target_url text default '/'
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  usr record;
+  total_queued integer := 0;
+begin
+  if auth.role() is distinct from 'service_role' then
+    raise exception 'Service role required.' using errcode = '42501';
+  end if;
+
+  insert into public.announcements (announcement_key, title, body, target_url, active)
+  values (p_announcement_key, p_title, p_body, coalesce(nullif(trim(p_target_url), ''), '/'), true)
+  on conflict (announcement_key) do nothing;
+
+  for usr in
+    select u.id
+    from auth.users u
+    where exists (
+      select 1 from public.push_preferences pref
+      where pref.user_id = u.id and pref.enabled
+    )
+    and exists (
+      select 1 from public.push_subscriptions sub
+      where sub.user_id = u.id
+    )
+  loop
+    total_queued := total_queued + public.enqueue_announcements_for_user(usr.id);
+  end loop;
+
+  return total_queued;
+end;
+$$;
+revoke all on function public.broadcast_announcement(text, text, text, text) from public, anon, authenticated;
+grant execute on function public.broadcast_announcement(text, text, text, text) to service_role;
+
+create or replace function public.trigger_enqueue_announcements_on_push_ready()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.enqueue_announcements_for_user(new.user_id);
+  return new;
+end;
+$$;
+revoke all on function public.trigger_enqueue_announcements_on_push_ready() from public, anon, authenticated;
+
+drop trigger if exists on_push_preferences_enabled_announcements on public.push_preferences;
+create trigger on_push_preferences_enabled_announcements
+  after insert or update of enabled on public.push_preferences
+  for each row
+  when (new.enabled)
+  execute function public.trigger_enqueue_announcements_on_push_ready();
+
+drop trigger if exists on_push_subscription_added_announcements on public.push_subscriptions;
+create trigger on_push_subscription_added_announcements
+  after insert on public.push_subscriptions
+  for each row
+  execute function public.trigger_enqueue_announcements_on_push_ready();
 
 -- Ask PostgREST to refresh its schema cache after the privilege changes above.
 notify pgrst, 'reload schema';
