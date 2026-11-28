@@ -46,16 +46,23 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, '.', '');
   const supabaseUrl = (env.VITE_SUPABASE_URL || '').trim();
   const supabaseKey = (env.VITE_SUPABASE_ANON_KEY || '').trim();
+  let supabaseUrlUsesHttps = false;
+  try {
+    supabaseUrlUsesHttps = new URL(supabaseUrl).protocol === 'https:';
+  } catch {
+    // The configuration error below provides the actionable build failure.
+  }
 
   if (
     command === 'build' &&
     (!supabaseUrl ||
       !supabaseKey ||
+      !supabaseUrlUsesHttps ||
       supabaseUrl.includes('your-project-ref') ||
       /your-supabase|your-anon|placeholder/i.test(supabaseKey))
   ) {
     throw new Error(
-      'Missing or placeholder Supabase configuration. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the build environment (for Vercel: Project Settings → Environment Variables, Production and Preview), then redeploy.'
+      'Missing, insecure, or placeholder Supabase configuration. Set VITE_SUPABASE_URL to an HTTPS Project URL and VITE_SUPABASE_ANON_KEY in the build environment (for Vercel: Project Settings → Environment Variables, Production and Preview), then redeploy.'
     );
   }
 

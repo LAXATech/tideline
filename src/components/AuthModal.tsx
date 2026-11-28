@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { Session } from '@supabase/supabase-js';
 import { Anchor, Eye, EyeOff } from 'lucide-react';
+import { toSafeErrorMessage } from '../lib/errors';
 import { supabase } from '../lib/supabase';
+import { isValidEmail, validatePasswordStrength } from '../lib/validation';
 
 interface AuthModalProps {
   onAuthSuccess: (session: Session | null) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
@@ -25,6 +27,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [privacyConsent, setPrivacyConsent] = useState(false);
+
+  // Password reset form
+  const [resetEmail, setResetEmail] = useState('');
 
   const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
 
@@ -48,12 +54,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
       if (signInErr) {
         if (signInErr.message.toLowerCase().includes('email not confirmed')) {
           throw new Error(
-            'Please confirm your email address first (check your inbox, or disable "Confirm email" in Supabase Auth -> Providers -> Email).'
+            'Please confirm your email address before logging in. Check your inbox for the verification link.'
           );
         }
         if (signInErr.message.toLowerCase().includes('invalid login credentials')) {
           throw new Error(
-            'Invalid email or password. If you have not registered in Supabase yet, switch to Register to create an account.'
+            'Invalid email or password. If you have not registered yet, switch to Register to create an account.'
           );
         }
         throw signInErr;
@@ -61,7 +67,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
 
       onAuthSuccess(data.session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to log in');
+      setError(toSafeErrorMessage(err, 'Unable to log in'));
     } finally {
       setLoading(false);
     }
@@ -80,17 +86,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
       if (!cleanName || !cleanEmail || !password || !confirmPassword) {
         throw new Error('Name, email, password, and confirm password are required.');
       }
-      if (password.length < 6) {
-        throw new Error('Password must be at least 6 characters.');
+      if (cleanName.length > 80 || !isValidEmail(cleanEmail)) {
+        throw new Error('Please enter a valid name (max 80 characters) and email address.');
+      }
+      const strengthError = validatePasswordStrength(password);
+      if (strengthError) {
+        throw new Error(strengthError);
       }
       if (password !== confirmPassword) {
         throw new Error('Passwords do not match.');
+      }
+      if (!privacyConsent) {
+        throw new Error('Please acknowledge the data privacy notice to create an account.');
       }
 
       const { data, error: signUpErr } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
+          emailRedirectTo: window.location.origin,
           data: {
             name: cleanName,
           },
@@ -112,7 +126,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
         setMode('login');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
+      setError(toSafeErrorMessage(err, 'Registration failed'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setNotice('');
+
+    try {
+      const cleanEmail = resetEmail.trim().toLowerCase();
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
+        throw new Error('Please enter a valid email address.');
+      }
+
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: window.location.origin,
+      });
+      if (resetErr) throw resetErr;
+
+      setNotice('If an account exists for that email, a password reset link has been sent.');
+      setMode('login');
+    } catch (err) {
+      setError(toSafeErrorMessage(err, 'Unable to send password reset email.'));
     } finally {
       setLoading(false);
     }
@@ -181,6 +221,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
                 className="input-field"
                 type="email"
                 required
+                maxLength={254}
                 placeholder="you@example.com"
                 value={loginEmail}
                 onChange={(e) => setLoginEmail(e.target.value)}
@@ -216,6 +257,57 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
             <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%' }}>
               {loading ? 'Logging in…' : 'Login'}
             </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ alignSelf: 'center' }}
+              onClick={() => {
+                setResetEmail(loginEmail);
+                setError('');
+                setNotice('');
+                setMode('reset');
+              }}
+            >
+              Forgot password?
+            </button>
+          </form>
+        ) : mode === 'reset' ? (
+          <form onSubmit={handlePasswordReset} className="auth-form">
+            <div className="form-field">
+              <label className="form-label" htmlFor="reset-email">
+                Account Email
+              </label>
+              <input
+                id="reset-email"
+                className="input-field"
+                type="email"
+                required
+                maxLength={254}
+                placeholder="you@example.com"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+              />
+              <span className="form-hint">
+                We&apos;ll send a password reset link if an account exists for this email.
+              </span>
+            </div>
+
+            <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%' }}>
+              {loading ? 'Sending…' : 'Send Reset Link'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ alignSelf: 'center' }}
+              onClick={() => {
+                setError('');
+                setMode('login');
+              }}
+            >
+              Back to Login
+            </button>
           </form>
         ) : (
           <form onSubmit={handleRegister} className="auth-form">
@@ -228,6 +320,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
                 className="input-field"
                 type="text"
                 required
+                maxLength={80}
                 placeholder="Your name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -243,6 +336,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
                 className="input-field"
                 type="email"
                 required
+                maxLength={254}
                 placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -259,8 +353,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
                   className="input-field password-input"
                   type={showRegisterPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
-                  placeholder="At least 6 characters"
+                  minLength={8}
+                  maxLength={128}
+                  placeholder="At least 8 characters"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
@@ -286,7 +381,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
                   className="input-field password-input"
                   type={showConfirmPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
+                  maxLength={128}
                   placeholder="Re-enter your password"
                   aria-invalid={passwordsMismatch}
                   value={confirmPassword}
@@ -309,10 +405,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
               )}
             </div>
 
+            <label className="form-hint" style={{ display: 'flex', alignItems: 'flex-start', gap: 8, lineHeight: 1.45 }}>
+              <input
+                type="checkbox"
+                checked={privacyConsent}
+                onChange={(e) => setPrivacyConsent(e.target.checked)}
+                required
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                I consent to Tideline processing my name and email to manage my account and community posts. Your email is never shown publicly, and you can delete your account and all data anytime from Profile.
+              </span>
+            </label>
+
             <button
               className="btn btn-primary"
               type="submit"
-              disabled={loading || passwordsMismatch}
+              disabled={loading || passwordsMismatch || !privacyConsent}
               style={{ width: '100%' }}
             >
               {loading ? 'Creating account…' : 'Create Account'}

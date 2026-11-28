@@ -5,6 +5,27 @@ import { supabaseConfigError } from './lib/supabase';
 import './styles/tokens.css';
 import './styles/app.css';
 
+declare global {
+  interface Window {
+    __tidelineInstallPrompt?: Event & {
+      prompt: () => Promise<void>;
+      userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+    };
+  }
+}
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  window.__tidelineInstallPrompt = event as Window['__tidelineInstallPrompt'];
+  window.dispatchEvent(new CustomEvent('tideline-install-available'));
+});
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+  }, { once: true });
+}
+
 function ConfigError() {
   return (
     <div className="auth-page">

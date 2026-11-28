@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { normalizeTimeInput } from '../constants';
+import { toSafeErrorMessage } from '../lib/errors';
 import { supabase } from '../lib/supabase';
 import { FishingPost, UserProfile } from '../types';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
@@ -18,7 +19,8 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  const defaultDate = new Date().toISOString().slice(0, 10);
+  const today = new Date();
+  const defaultDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const [title, setTitle] = useState(editingPost?.title || '');
   const [location, setLocation] = useState(editingPost?.location || '');
   const [fishingDate, setFishingDate] = useState(editingPost?.fishingDate || defaultDate);
@@ -28,6 +30,8 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
   const [description, setDescription] = useState(editingPost?.description || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const fishingTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,6 +53,7 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
             location: cleanLocation,
             fishing_date: fishingDate,
             fishing_time: fishingTime,
+            fishing_timezone: fishingTimezone,
             description: cleanDescription,
           })
           .eq('id', editingPost.id)
@@ -62,6 +67,7 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
           location: cleanLocation,
           fishing_date: fishingDate,
           fishing_time: fishingTime,
+          fishing_timezone: fishingTimezone,
           description: cleanDescription,
         });
 
@@ -71,7 +77,7 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
       onSaved(Boolean(editingPost));
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save post');
+      setError(toSafeErrorMessage(err, 'Could not save post'));
     } finally {
       setSubmitting(false);
     }
@@ -108,6 +114,7 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
               id="post-title"
               className="input-field"
               required
+              maxLength={120}
               placeholder="e.g. Saturday morning surfcasting"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -164,6 +171,7 @@ export const PostComposerModal: React.FC<PostComposerModalProps> = ({
               className="textarea-field"
               required
               rows={3}
+              maxLength={2000}
               placeholder="What kind of fishing you're planning, meetup vibe, or anything helpful to know."
               value={description}
               onChange={(e) => setDescription(e.target.value)}

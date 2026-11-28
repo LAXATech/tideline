@@ -17,7 +17,7 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 ## Features Implemented
 
 ### Authentication
-- Register with name, email, and password (minimum 6 characters).
+- Register with name, email, and password (minimum 8 characters).
 - Login/logout with persistent sessions via Supabase Auth.
 - Friendly errors for unconfirmed email and invalid credentials.
 - Change password from the Profile page.
@@ -43,6 +43,7 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 - Realtime inserts for your own notifications (`notifications` table filtered by `user_id`).
 - Mark a single notification read (and jump to its post) or mark all as read.
 - Each notification carries a `type` (currently `interest`) so future kinds can be styled differently.
+- Installable PWA with a service worker; opt-in Web Push for post interest, private messages/post-related responses, and a one-day fishing-trip reminder.
 
 ### 1-to-1 Private Chat
 - Conversation list derived from messages, grouped by peer, with last message, related post title, and sorting by recency.
@@ -88,6 +89,7 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
    ```env
    VITE_SUPABASE_URL=https://your-project-ref.supabase.co
    VITE_SUPABASE_ANON_KEY=your-supabase-publishable-or-anon-key
+   VITE_VAPID_PUBLIC_KEY=your-public-vapid-key
    ```
 
 3. **Create the database schema**
@@ -100,6 +102,9 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
    - The public `avatars` storage bucket (PNG/JPEG/WebP, max 2 MB) and its policies
    - Server-side notification generation and Realtime publication for posts, interests, notifications, and messages
    - Message delivery receipts (`messages.status`, `messages.read_at`) with the receiver-only update policy
+   - A `fishing_timezone` on posts so scheduled reminders use the post author's local trip time
+   - Database-enforced content bounds, per-sender message throttles, monotonic read receipts, and an authenticated self-delete function
+   - Owner-scoped push subscriptions/preferences, a private push-delivery outbox, database event triggers, and a five-minute scheduled Edge Function invocation
    - A profile backfill for users created before the schema was applied
 
    > Already have a project? Re-run the latest `supabase/schema.sql`. It is idempotent and will apply the security fixes (email privacy, notification lockdown, storage limits) and any newer columns such as the message receipt fields.
@@ -115,6 +120,31 @@ It is a single-page app built with **React 19**, **TypeScript**, **Vite**, and *
 5. **Optional auth note**
 
    By default Supabase requires email confirmation. Either confirm the signup email, or disable **Confirm email** under Supabase Dashboard → Authentication → Providers → Email for quicker local testing.
+
+   6. **Configure Web Push delivery**
+
+      Web Push needs a VAPID key pair and a deployed Supabase Edge Function. Generate a key pair on a trusted local machine (never in browser code):
+
+      ```sh
+      npx web-push generate-vapid-keys
+      ```
+
+      - Put **only** the public key in `VITE_VAPID_PUBLIC_KEY` for the Vite build.
+      - Store `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (for example `mailto:admin@example.com`), and a random `PUSH_HOOK_SECRET` as Supabase Edge Function secrets. Do not prefix private secrets with `VITE_` or commit them.
+       - Deploy `supabase/functions/push-dispatch` with the Supabase CLI. The function config intentionally disables platform JWT verification and instead checks the separate random hook secret on every request. Set the function secrets using the CLI secret store, not source files:
+
+          ```sh
+          supabase functions deploy push-dispatch --project-ref <project-ref>
+          supabase secrets set --project-ref <project-ref> VAPID_PUBLIC_KEY=<public-key> VAPID_PRIVATE_KEY=<private-key> VAPID_SUBJECT=mailto:admin@example.com PUSH_HOOK_SECRET=<random-secret>
+          ```
+
+       - In Supabase Vault, create secrets named `tideline_push_function_url` with value `https://<project-ref>.supabase.co/functions/v1/push-dispatch`, and `tideline_push_hook_secret` with the same random hook secret. The database invokes this function through `pg_net`; a five-minute `pg_cron` job retries queued events and creates reminders. Store the public VAPID key as `VITE_VAPID_PUBLIC_KEY` in the frontend build environment only.
+      - Apply `supabase/schema.sql` after Vault and Edge Function secrets are set. It creates private subscription/preferences tables, RLS, event triggers, the outbox, and the schedule. Back up the database first and verify on staging.
+      - Rebuild/redeploy the frontend with the public VAPID key. In Profile → Notification settings, each user must explicitly choose **Enable Notifications** on each device. Browser permission is not requested before that click.
+
+      Database-triggered events use the existing deduplicated interest notification, generic private-message previews, and a 24-hour trip reminder for the post owner or users who marked interest. New posts capture the author's timezone when date/time is saved; legacy posts without a timezone use the subscriber's saved browser timezone. Push payloads avoid message text and precise fishing locations. Expired (404/410) subscriptions are removed; transient failures are retried per device without resending to devices that already received the event.
+
+      iOS/iPadOS Web Push is supported only for web apps added to the Home Screen and opened as installed apps (iOS/iPadOS 16.4+). Use Safari Share → Add to Home Screen first. Android and desktop support depends on browser/platform settings and HTTPS. Push delivery cannot be tested from this repository alone: configure real VAPID keys and a staging Supabase project, then test on physical Android, desktop Chrome/Firefox/Edge, and an installed iOS app where available.
 
 ## Deploy on Vercel
 
@@ -170,15 +200,23 @@ If the deployed app says **"Configuration required"**, the build still contains 
 
 - **Email privacy:** `profiles` uses column-level grants, so authenticated users can read `id`, `name`, `avatar_url`, `bio`, `location`, and `created_at` but never another user's email. Users can only update safe fields; `email`, `id`, and `created_at` are protected.
 - **Notification integrity:** clients have no `INSERT` privilege on `notifications`; interest notifications are created by a `SECURITY DEFINER` trigger, with a one-per-day dedupe.
+- **Push privacy:** subscriptions and preferences are RLS-scoped to their authenticated owner. VAPID private keys and the service-role key remain server-side; the database outbox has no client access. Edge Function calls require a separate Vault-backed secret.
 - **Storage limits:** the `avatars` bucket enforces PNG/JPEG/WebP and a 2 MB cap at the storage layer, in addition to client checks.
 - **Search safety:** user search input is length-capped, stripped of filter metacharacters, and quoted before being used in PostgREST `or` filters.
 - **Content-Security-Policy:** production builds (`npm run build`) inject a CSP meta tag that only allows the configured Supabase project, Photon, and Google Fonts. The dev server is left unrestricted so Vite HMR still works.
 - **RLS:** all tables have Row Level Security; messages are readable only by their sender/receiver, posts/interests are readable by authenticated users, and profile/notification writes are scoped to the owner.
+- **Account deletion:** the Profile page can remove the signed-in user's avatar objects, then calls a database function that deletes only that user's Auth record; foreign-key cascades remove associated profile, post, interest, notification, and message rows. Apply the latest schema before deploying this UI.
+- **Location privacy:** profile locations and fishing-post locations are visible to signed-in community members. The GPS control requires browser permission, sends coordinates to Photon for reverse geocoding, and no longer falls back to saving raw coordinates if geocoding fails.
+- **Rate/size safeguards:** message inserts are limited to 20 per minute and 200 per day per sender by a database trigger; post/profile/message content sizes are checked in the database, not just in React.
+- **Production transport:** production builds require an HTTPS Supabase URL. Vercel responses add HSTS, frame restrictions, and other security headers. The development server remains LAN-accessible for existing local testing; do not expose it on untrusted networks.
+- **PWA:** `/manifest.webmanifest` and `/sw.js` provide install metadata and background notification handling. The service worker only accepts same-origin notification click targets.
 
-Recommended additional hardening for a public deployment:
+Required deployment checks before treating production as verified:
 
-- Set a stronger password policy in Supabase Dashboard → Authentication → Policies (for example, minimum 8 characters and leaked-password protection).
-- Add rate limiting for chat/notification-adjacent actions at the edge if abuse becomes a concern.
+- Apply and verify `supabase/schema.sql` in the intended Supabase project; this repository cannot confirm the live project's effective policies.
+- Set a minimum 8-character password policy and enable leaked-password protection in Supabase Dashboard → Authentication → Policies. Client checks alone are not authoritative.
+- Configure Supabase Auth rate limits, email confirmation, allowed redirect URLs, and production site URL in the Dashboard.
+- Review retention/legal obligations and any required record retention before enabling deletion in production; deletion removes the user's app content and chat rows.
 - Keep `VITE_SUPABASE_ANON_KEY` public (it is designed to be), but never ship a `service_role` key to the client.
 
 ## Notes

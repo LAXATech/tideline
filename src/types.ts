@@ -79,3 +79,19 @@ export interface AppNotification {
   isRead: boolean;
   createdAt: string;
 }
+
+export interface PushSubscription {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  expirationTime: string | null;
+  deviceName: string;
+}
+
+export interface PushSettings {
+  enabled: boolean;
+  interests: boolean;
+  messages: boolean;
+  tripReminders: boolean;
+}

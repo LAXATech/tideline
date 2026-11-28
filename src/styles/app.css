@@ -1281,7 +1281,19 @@ a {
   .post-footer {
     gap: 8px;
   }
-  .post-actions-left,
+  .post-actions-left {
+    flex-wrap: nowrap;
+    width: 100%;
+    gap: 6px;
+  }
+  .post-actions-left .btn-sm {
+    padding: 6px 9px;
+    font-size: 12px;
+    gap: 4px;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
   .post-actions-right {
     flex-wrap: wrap;
   }

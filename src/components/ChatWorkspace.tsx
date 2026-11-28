@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCheck, ChevronLeft, Contact, Mail, MapPin, MessageSquare, Phone, Send, X } from 'lucide-react';
 import { formatRelativeTime } from '../constants';
+import { toSafeErrorMessage } from '../lib/errors';
 import { supabase } from '../lib/supabase';
+import { isValidEmail, isValidPhone } from '../lib/validation';
 import { ChatMessage, ChatPeer, ConversationSummary, UserProfile } from '../types';
 import { Avatar } from './Avatar';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
@@ -12,11 +14,13 @@ interface ChatWorkspaceProps {
   messages: ChatMessage[];
   activePeer: ChatPeer | null;
   activeRelatedPostTitle: string | null;
+  activeRelatedPostId: string | null;
   mobileThreadOpen: boolean;
   onSelectPeer: (peer: ChatPeer, relatedPostTitle?: string | null) => void;
   onMobileBack: () => void;
   onMessageSent: (msg: ChatMessage) => void;
   onToast: (msg: string) => void;
+  onViewProfile: (peerId: string) => void;
 }
 
 function StatusTicks({ status, mine }: { status: ChatMessage['status']; mine: boolean }) {
@@ -36,11 +40,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   messages,
   activePeer,
   activeRelatedPostTitle,
+  activeRelatedPostId,
   mobileThreadOpen,
   onSelectPeer,
   onMobileBack,
   onMessageSent,
   onToast,
+  onViewProfile,
 }) => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -89,6 +95,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         .insert({
           sender_id: currentUser.id,
           receiver_id: activePeer.id,
+          post_id: activeRelatedPostId,
           kind,
           message: messageText,
           location_text: extra.locationText || null,
@@ -118,12 +125,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onToast('Fishing location shared');
       }
       if (kind === 'contact_share') {
+        setContactPhone('');
         setContactNote('');
         onToast('Contact info shared');
       }
       setSheet('none');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send message');
+      setError(toSafeErrorMessage(err, 'Unable to send message'));
     } finally {
       setSending(false);
     }
@@ -131,29 +139,58 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSendText = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.trim()) return;
-    sendMessage('text', draft.trim());
+    const clean = draft.trim();
+    if (!clean) return;
+    if (clean.length > 2000) {
+      setError('Message must be at most 2000 characters.');
+      return;
+    }
+    sendMessage('text', clean);
   };
 
   const handleShareLocation = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!locationText.trim()) return;
-    const notePart = locationNote.trim() ? ` — ${locationNote.trim()}` : '';
-    sendMessage('location_share', `Shared fishing location: ${locationText.trim()}${notePart}`, {
-      locationText: locationText.trim(),
+    const cleanLoc = locationText.trim();
+    const cleanNote = locationNote.trim();
+    if (!cleanLoc) return;
+    if (cleanLoc.length > 200) {
+      setError('Shared location must be at most 200 characters.');
+      return;
+    }
+    const notePart = cleanNote ? ` — ${cleanNote.slice(0, 150)}` : '';
+    const fullMsg = `Shared fishing location: ${cleanLoc}${notePart}`.slice(0, 2000);
+    sendMessage('location_share', fullMsg, {
+      locationText: cleanLoc,
     });
   };
 
   const handleShareContact = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanPhone = contactPhone.trim();
+    const cleanEmail = contactEmail.trim();
+    const cleanNote = contactNote.trim();
+
+    if (cleanPhone && !isValidPhone(cleanPhone)) {
+      setError('Please enter a valid phone number.');
+      return;
+    }
+    if (cleanEmail && !isValidEmail(cleanEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
     const parts = [
-      contactPhone.trim() ? `Phone: ${contactPhone.trim()}` : '',
-      contactEmail.trim() ? `Email: ${contactEmail.trim()}` : '',
-      contactNote.trim() ? `Note: ${contactNote.trim()}` : '',
+      cleanPhone ? `Phone: ${cleanPhone}` : '',
+      cleanEmail ? `Email: ${cleanEmail}` : '',
+      cleanNote ? `Note: ${cleanNote}` : '',
     ].filter(Boolean);
     if (parts.length === 0) return;
 
     const combined = parts.join(' | ');
+    if (combined.length > 500) {
+      setError('Shared contact information must be at most 500 characters.');
+      return;
+    }
     sendMessage('contact_share', `${currentUser.name} shared contact info`, {
       contactInfo: combined,
     });
@@ -177,7 +214,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 key={conv.peer.id}
                 type="button"
                 className={`chat-thread-item ${conv.peer.id === activePeer?.id ? 'active' : ''}`}
-                onClick={() => onSelectPeer(conv.peer, conv.relatedPostTitle)}
+                onClick={(e) => {
+      const target = e.target as HTMLElement;
+      if (target.className.includes('nav-badge')) return;
+      if (target.tagName === 'IMG' || target.tagName === 'SVG' || target.tagName === 'STRONG') {
+        onViewProfile(conv.peer.id);
+        return;
+      }
+      onSelectPeer(conv.peer, conv.relatedPostTitle);
+    }}
               >
                 <Avatar
                   name={conv.peer.name}
@@ -373,6 +418,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <input
                       id="chat-location-note"
                       className="input-field"
+                      maxLength={150}
                       placeholder="e.g. Meet by the parking lot at 6:15 AM"
                       value={locationNote}
                       onChange={(e) => setLocationNote(e.target.value)}
@@ -408,6 +454,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <input
                       id="chat-contact-phone"
                       className="input-field"
+                      maxLength={30}
                       placeholder="e.g. (831) 555-0142"
                       value={contactPhone}
                       onChange={(e) => setContactPhone(e.target.value)}
@@ -421,6 +468,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       id="chat-contact-email"
                       className="input-field"
                       type="email"
+                      maxLength={254}
                       placeholder="you@example.com"
                       value={contactEmail}
                       onChange={(e) => setContactEmail(e.target.value)}
@@ -433,10 +481,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <input
                       id="chat-contact-note"
                       className="input-field"
+                      maxLength={150}
                       placeholder="e.g. Text me when you arrive"
                       value={contactNote}
                       onChange={(e) => setContactNote(e.target.value)}
                     />
+                    <span className="form-hint">
+                      Shared voluntarily — only visible to {activePeer.name} in this private chat.
+                    </span>
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
@@ -475,6 +527,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <input
                 className="input-field"
                 style={{ flex: 1, borderRadius: 'var(--radius-pill)' }}
+                maxLength={2000}
                 placeholder={`Message ${activePeer.name}…`}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}

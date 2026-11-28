@@ -1,5 +1,6 @@
 import React from 'react';
 import { getInitials } from '../constants';
+import { isSafeAvatarUrl } from '../lib/validation';
 
 interface AvatarProps {
   name: string;
@@ -16,11 +17,12 @@ export const Avatar: React.FC<AvatarProps> = ({
   size = 40,
   fontSize,
 }) => {
-  if (avatarUrl) {
+  if (isSafeAvatarUrl(avatarUrl)) {
     return (
       <img
         src={avatarUrl}
         alt={name}
+        referrerPolicy="no-referrer"
         className="avatar-circle"
         style={{
           width: size,

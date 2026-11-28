@@ -20,9 +20,11 @@ import {
 import { AuthModal } from './components/AuthModal';
 import { Avatar } from './components/Avatar';
 import { formatRelativeTime, formatTripDateTime } from './constants';
+import { toSafeErrorMessage } from './lib/errors';
 import {
   GeoPoint,
   RankedFeedItem,
+  clearGeoCache,
   computeTokenSimilarityScore,
   extractLocationParts,
   geocodePlace,
@@ -31,6 +33,7 @@ import {
   rankFeedPosts,
 } from './lib/feedRanking';
 import { getAvatarColor, supabase } from './lib/supabase';
+import { validatePasswordStrength } from './lib/validation';
 import {
   AppNotification,
   ChatMessage,
@@ -95,6 +98,13 @@ export function App() {
   const peerProfilesRef = useRef<Record<string, ChatPeer>>({});
   const [activePeer, setActivePeer] = useState<ChatPeer | null>(null);
   const [activeRelatedPostTitle, setActiveRelatedPostTitle] = useState<string | null>(null);
+  const [activeRelatedPostId, setActiveRelatedPostId] = useState<string | null>(null);
+  const [viewingProfileId, setViewingProfileId] = useState<string | null>(null);
+  const [showRecoveryModal, setShowRecoveryModal] = useState(false);
+  const [recoveryPassword, setRecoveryPassword] = useState('');
+  const [recoveryConfirm, setRecoveryConfirm] = useState('');
+  const [recoveryError, setRecoveryError] = useState('');
+  const [savingRecovery, setSavingRecovery] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(false);
   const [feedError, setFeedError] = useState('');
@@ -149,8 +159,11 @@ export function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setShowRecoveryModal(true);
+      }
       applySession(session);
     });
 
@@ -450,7 +463,7 @@ export function App() {
 
       setSearchRankedPosts(nearbyResults);
     } catch (err) {
-      setFeedError(err instanceof Error ? err.message : 'Unable to load posts');
+      setFeedError(toSafeErrorMessage(err, 'Unable to load posts'));
     } finally {
       setLoadingPosts(false);
     }
@@ -486,7 +499,7 @@ export function App() {
       setVisibleLimit((v) => v + FEED_PAGE_SIZE);
       void hydrateLocationCoords(nextItems.map((p) => p.location), 6);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to load more posts');
+      showToast(toSafeErrorMessage(err, 'Unable to load more posts'));
     } finally {
       setLoadingMorePosts(false);
     }
@@ -636,11 +649,20 @@ export function App() {
       setPosts([]);
       setSearchRankedPosts(null);
       setSearchNotice('');
+      setCoordsByLocation({});
       setHasMoreServerPosts(false);
       setHasNewPosts(false);
       setMessages([]);
+      setPeerProfiles({});
       setNotifications([]);
       setActivePeer(null);
+      setActiveRelatedPostTitle(null);
+      setActiveRelatedPostId(null);
+      setViewingProfileId(null);
+      setDetailPostId(null);
+      setShowPostModal(false);
+      setShowNotifications(false);
+      setEditingPost(null);
       setActiveTab('feed');
     }
   }, [userId, loadProfile, loadMessages, loadNotifications]);
@@ -985,20 +1007,34 @@ export function App() {
     setPeerProfiles((prev) => ({ ...prev, [peer.id]: peer }));
     setActivePeer(peer);
     setActiveRelatedPostTitle(relatedPost?.title || null);
+    setActiveRelatedPostId(relatedPost?.id || null);
     setMobileChatThreadOpen(true);
     setActiveTab('chat');
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    setCurrentUser(null);
-    setActiveTab('feed');
-    showToast('Signed out');
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      // Clear local session state even if server signOut fails (e.g., after account deletion).
+    } finally {
+      clearGeoCache();
+      setCurrentUser(null);
+      setActiveTab('feed');
+      showToast('Signed out');
+    }
   };
 
   const handleSelectNotification = async (notif: AppNotification) => {
-    await supabase.from('notifications').update({ is_read: true }).eq('id', notif.id);
-    setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n)));
+    if (!currentUser) return;
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('id', notif.id)
+      .eq('user_id', currentUser.id);
+    if (!error) {
+      setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n)));
+    }
     setShowNotifications(false);
     if (notif.postId) {
       setActiveTab('feed');
@@ -1008,8 +1044,43 @@ export function App() {
 
   const handleMarkAllRead = async () => {
     if (!currentUser) return;
-    await supabase.from('notifications').update({ is_read: true }).eq('user_id', currentUser.id);
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', currentUser.id)
+      .eq('is_read', false);
+    if (error) {
+      showToast('Could not update notifications');
+      return;
+    }
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+  };
+
+  const handleSaveRecoveryPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError('');
+    const strengthError = validatePasswordStrength(recoveryPassword);
+    if (strengthError) {
+      setRecoveryError(strengthError);
+      return;
+    }
+    if (recoveryPassword !== recoveryConfirm) {
+      setRecoveryError('Passwords do not match.');
+      return;
+    }
+    setSavingRecovery(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: recoveryPassword });
+      if (error) throw error;
+      setRecoveryPassword('');
+      setRecoveryConfirm('');
+      setShowRecoveryModal(false);
+      showToast('Password updated');
+    } catch (err) {
+      setRecoveryError(toSafeErrorMessage(err, 'Could not update password'));
+    } finally {
+      setSavingRecovery(false);
+    }
   };
 
   if (!authChecked) {
@@ -1029,7 +1100,71 @@ export function App() {
             setActiveTab('feed');
           }}
         />
-        {toast && (
+        {showRecoveryModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Set new password">
+          <div className="modal-panel" style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div>
+                <h2>Set New Password</h2>
+                <p className="form-hint" style={{ margin: '4px 0 0' }}>
+                  Choose a strong new password for your account.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowRecoveryModal(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {recoveryError && <div className="error-banner">{recoveryError}</div>}
+            <form onSubmit={handleSaveRecoveryPassword} className="form-grid">
+              <div className="form-field full">
+                <label className="form-label" htmlFor="recovery-password">
+                  New Password
+                </label>
+                <input
+                  id="recovery-password"
+                  className="input-field"
+                  type="password"
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={recoveryPassword}
+                  onChange={(e) => setRecoveryPassword(e.target.value)}
+                />
+              </div>
+              <div className="form-field full">
+                <label className="form-label" htmlFor="recovery-confirm">
+                  Confirm New Password
+                </label>
+                <input
+                  id="recovery-confirm"
+                  className="input-field"
+                  type="password"
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={recoveryConfirm}
+                  onChange={(e) => setRecoveryConfirm(e.target.value)}
+                />
+              </div>
+              <div className="form-field full" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowRecoveryModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingRecovery}>
+                  {savingRecovery ? 'Updating…' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {toast && (
           <div className="toast-bar" role="status" aria-live="polite">
             {toast}
           </div>
@@ -1086,7 +1221,10 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${activeTab === 'profile' ? 'active' : ''}`}
-              onClick={() => setActiveTab('profile')}
+              onClick={() => {
+                setViewingProfileId(null);
+                setActiveTab('profile');
+              }}
             >
               <User size={15} /> Profile
             </button>
@@ -1343,15 +1481,21 @@ export function App() {
               messages={messages}
               activePeer={activePeer}
               activeRelatedPostTitle={activeRelatedPostTitle}
+              activeRelatedPostId={activeRelatedPostId}
               mobileThreadOpen={mobileChatThreadOpen}
               onSelectPeer={(peer, relatedTitle) => {
                 setActivePeer(peer);
                 setActiveRelatedPostTitle(relatedTitle || null);
+                setActiveRelatedPostId(null);
                 setMobileChatThreadOpen(true);
               }}
               onMobileBack={() => setMobileChatThreadOpen(false)}
               onMessageSent={appendMessage}
               onToast={showToast}
+              onViewProfile={(peerId) => {
+                setViewingProfileId(peerId);
+                setActiveTab('profile');
+              }}
             />
           </Suspense>
         )}
@@ -1360,6 +1504,7 @@ export function App() {
           <Suspense fallback={<div className="empty-state">Loading profile…</div>}>
             <ProfilePage
               currentUser={currentUser}
+              currentUserProfileId={viewingProfileId}
               refreshKey={profileRefreshKey}
               onUserUpdated={(updatedUser) => {
                 setCurrentUser(updatedUser);
@@ -1377,6 +1522,9 @@ export function App() {
               }}
               onLogout={handleLogout}
               onToast={showToast}
+              onSendMessage={(peerId) => {
+                void handleStartChat(peerId);
+              }}
             />
           </Suspense>
         )}
@@ -1415,7 +1563,10 @@ export function App() {
         <button
           type="button"
           className={`mobile-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
-          onClick={() => setActiveTab('profile')}
+          onClick={() => {
+            setViewingProfileId(null);
+            setActiveTab('profile');
+          }}
         >
           <User size={20} />
           <span>Profile</span>
@@ -1555,6 +1706,70 @@ export function App() {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {showRecoveryModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Set new password">
+          <div className="modal-panel" style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div>
+                <h2>Set New Password</h2>
+                <p className="form-hint" style={{ margin: '4px 0 0' }}>
+                  Choose a strong new password for your account.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowRecoveryModal(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {recoveryError && <div className="error-banner">{recoveryError}</div>}
+            <form onSubmit={handleSaveRecoveryPassword} className="form-grid">
+              <div className="form-field full">
+                <label className="form-label" htmlFor="recovery-password">
+                  New Password
+                </label>
+                <input
+                  id="recovery-password"
+                  className="input-field"
+                  type="password"
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={recoveryPassword}
+                  onChange={(e) => setRecoveryPassword(e.target.value)}
+                />
+              </div>
+              <div className="form-field full">
+                <label className="form-label" htmlFor="recovery-confirm">
+                  Confirm New Password
+                </label>
+                <input
+                  id="recovery-confirm"
+                  className="input-field"
+                  type="password"
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={recoveryConfirm}
+                  onChange={(e) => setRecoveryConfirm(e.target.value)}
+                />
+              </div>
+              <div className="form-field full" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowRecoveryModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingRecovery}>
+                  {savingRecovery ? 'Updating…' : 'Update Password'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

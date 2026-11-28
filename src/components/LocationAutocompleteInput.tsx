@@ -91,6 +91,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -172,12 +173,21 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
   const handleUseCurrentLocation = () => {
     if (!navigator.geolocation) return;
     setLocating(true);
+    setLocationError('');
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          setLocating(false);
+          setLocationError('Location coordinates were invalid. Search for a place instead.');
+          return;
+        }
         try {
-          const res = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}`);
+          const res = await fetch(
+            `https://photon.komoot.io/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`,
+            { signal: AbortSignal.timeout(8000) }
+          );
           if (res.ok) {
             const json = (await res.json()) as { features?: PhotonFeature[] };
             const first = json.features?.[0] ? formatPhotonFeature(json.features[0], 0) : null;
@@ -188,17 +198,16 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
               return;
             }
           }
-          skipNextFetchRef.current = true;
-          onChange(`${lat.toFixed(4)}, ${lon.toFixed(4)}`);
+          setLocationError('Could not resolve your current location. Search for a place instead.');
         } catch {
-          skipNextFetchRef.current = true;
-          onChange(`${lat.toFixed(4)}, ${lon.toFixed(4)}`);
+          setLocationError('Could not resolve your current location. Search for a place instead.');
         } finally {
           setLocating(false);
         }
       },
       () => {
         setLocating(false);
+        setLocationError('Location access was unavailable. Search for a place instead.');
       },
       { enableHighAccuracy: false, timeout: 8000 }
     );
@@ -231,6 +240,7 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
             id={id}
             className="input-field"
             style={{ width: '100%', paddingLeft: 34 }}
+            maxLength={200}
             required={required}
             autoComplete="off"
             placeholder={placeholder}
@@ -254,6 +264,11 @@ export const LocationAutocompleteInput: React.FC<LocationAutocompleteInputProps>
           {locating ? <Loader2 size={14} className="spin" /> : <LocateFixed size={14} />}
           <span>{locating ? 'Locating…' : 'GPS'}</span>
         </button>
+      </div>
+
+      {locationError && <div className="form-hint" role="status">{locationError}</div>}
+      <div className="form-hint">
+        Search text, and GPS coordinates if you choose GPS, are sent to Photon for place lookup.
       </div>
 
       {showDropdown && (

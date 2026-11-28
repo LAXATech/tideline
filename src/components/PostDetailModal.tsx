@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calendar, Edit3, MapPin, MessageSquare, Trash2, Users, X } from 'lucide-react';
 import { formatRelativeTime, formatTripDateTime } from '../constants';
+import { toSafeErrorMessage } from '../lib/errors';
 import { getAvatarColor, supabase } from '../lib/supabase';
 import { FishingPost, InterestedUserItem, UserProfile } from '../types';
 import { Avatar } from './Avatar';
@@ -41,7 +42,7 @@ export const PostDetailModal: React.FC<PostDetailModalProps> = ({
         .single();
 
       if (postErr || !postRow) {
-        throw new Error(postErr?.message || 'Post not found');
+        throw new Error('Post not found');
       }
 
       const { data: interestRows, error: intErr } = await supabase
@@ -88,7 +89,7 @@ export const PostDetailModal: React.FC<PostDetailModalProps> = ({
         updatedAt: postRow.updated_at,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load post details');
+      setError(toSafeErrorMessage(err, 'Unable to load post details'));
     } finally {
       setLoading(false);
     }

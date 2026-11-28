@@ -35,6 +35,15 @@ function writeStoredGeoCache(key: string, point: GeoPoint) {
   }
 }
 
+export function clearGeoCache(): void {
+  memoryGeoCache.clear();
+  try {
+    localStorage.removeItem(GEO_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function getCachedGeoPoint(place: string): GeoPoint | undefined {
   const key = place.trim().toLowerCase();
   if (!key) return undefined;
