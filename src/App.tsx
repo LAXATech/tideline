@@ -4,7 +4,6 @@ import {
   Anchor,
   Bell,
   Calendar,
-  CheckCheck,
   Edit3,
   Eye,
   MapPin,
@@ -19,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { Avatar } from './components/Avatar';
+import { NotificationsModal } from './components/NotificationsModal';
 import { formatRelativeTime, formatTripDateTime } from './constants';
 import { toSafeErrorMessage } from './lib/errors';
 import {
@@ -543,6 +543,26 @@ export function App() {
     },
     [userId]
   );
+
+  // Mark all unread messages from a given peer as 'seen' in the database and update local state.
+  const markConversationRead = useCallback(async (peerId: string) => {
+    if (!userId) return;
+    const unreadIds = messages
+      .filter((m) => m.receiverId === userId && m.senderId === peerId && m.status !== 'seen')
+      .map((m) => m.id);
+    if (unreadIds.length === 0) return;
+    const { error } = await supabase
+      .from('messages')
+      .update({ status: 'seen' })
+      .in('id', unreadIds)
+      .eq('receiver_id', userId);
+    if (error) return;
+    setMessages((prev) =>
+      prev.map((m) =>
+        unreadIds.includes(m.id) ? { ...m, status: 'seen' } : m
+      )
+    );
+  }, [userId, messages]);
 
   const loadMessages = useCallback(async () => {
     if (!userId) return;
@@ -1488,6 +1508,7 @@ export function App() {
                 setActiveRelatedPostTitle(relatedTitle || null);
                 setActiveRelatedPostId(null);
                 setMobileChatThreadOpen(true);
+                void markConversationRead(peer.id);
               }}
               onMobileBack={() => setMobileChatThreadOpen(false)}
               onMessageSent={appendMessage}
@@ -1646,68 +1667,15 @@ export function App() {
       )}
 
       {showNotifications && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Notifications">
-          <div className="modal-panel" style={{ maxWidth: 460 }}>
-            <div className="modal-header">
-              <div>
-                <h2>Notifications</h2>
-                <p className="form-hint" style={{ margin: '4px 0 0' }}>
-                  Updates when someone shows interest in your posts.
-                </p>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {unreadNotificationsCount > 0 && (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={handleMarkAllRead}>
-                    <CheckCheck size={14} /> Mark all read
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setShowNotifications(false)}
-                  aria-label="Close"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-
-            {notifications.length === 0 ? (
-              <div className="empty-state" style={{ padding: '28px 18px' }}>
-                <Bell size={22} color="#176A6E" style={{ marginBottom: 6 }} />
-                <div style={{ fontWeight: 600 }}>No notifications yet</div>
-                <div className="form-hint">
-                  You will be notified here when someone clicks Interested on your trip post.
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => handleSelectNotification(n)}
-                    className="post-card"
-                    style={{
-                      textAlign: 'left',
-                      padding: '12px 14px',
-                      borderColor: n.isRead ? 'var(--border-hairline)' : 'var(--accent-seaglass)',
-                      background: n.isRead ? 'var(--bg-card)' : '#F0F7F7',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <strong style={{ fontSize: 13.5 }}>{n.title}</strong>
-                      <span className="author-meta" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
-                        {formatRelativeTime(n.createdAt)}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 13, color: 'var(--ink-driftwood)', marginTop: 3 }}>{n.body}</div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <NotificationsModal
+          currentUserId={currentUser.id}
+          notifications={notifications}
+          unreadNotificationsCount={unreadNotificationsCount}
+          onClose={() => setShowNotifications(false)}
+          onMarkAllRead={handleMarkAllRead}
+          onSelectNotification={handleSelectNotification}
+          onToast={showToast}
+        />
       )}
 
       {showRecoveryModal && (

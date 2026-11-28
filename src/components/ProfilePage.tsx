@@ -8,7 +8,6 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
-  Bell,
   Plus,
   Trash2,
   X,
@@ -21,21 +20,6 @@ import { isSafeAvatarUrl, validatePasswordStrength } from '../lib/validation';
 import { FishingPost, UserProfile } from '../types';
 import { Avatar } from './Avatar';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
-import {
-  DEFAULT_PUSH_PREFERENCES,
-  PushPreferences,
-  disablePushNotifications,
-  enablePushNotifications,
-  hasPushSubscription,
-  pushCapabilityError,
-  readPushPreferences,
-  savePushPreferences,
-} from '../lib/pushNotifications';
-
-interface InstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
-}
 
 interface ProfilePageProps {
   currentUser: UserProfile;
@@ -97,11 +81,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [deleteAccountConfirmation, setDeleteAccountConfirmation] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState('');
-  const [pushPreferences, setPushPreferences] = useState<PushPreferences>(DEFAULT_PUSH_PREFERENCES);
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushError, setPushError] = useState('');
-  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
 
   // Delete confirmation modal
   const [deletingPost, setDeletingPost] = useState<FishingPost | null>(null);
@@ -264,93 +243,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       loadOtherUserProfile(currentUserProfileId!);
     }
   }, [loadMyProfileData, loadOtherUserProfile, isViewingOwnProfile, currentUserProfileId, refreshKey]);
-
-  useEffect(() => {
-    const handleInstallPrompt = (event: Event) => {
-      const promptEvent = window.__tidelineInstallPrompt || event as InstallPromptEvent;
-      setInstallPrompt(promptEvent as InstallPromptEvent);
-    };
-    if (window.__tidelineInstallPrompt) setInstallPrompt(window.__tidelineInstallPrompt as InstallPromptEvent);
-    window.addEventListener('tideline-install-available', handleInstallPrompt);
-    return () => window.removeEventListener('tideline-install-available', handleInstallPrompt);
-  }, []);
-
-  useEffect(() => {
-    if (!isViewingOwnProfile) return;
-    let active = true;
-    setPushError('');
-    const unsupportedReason = pushCapabilityError();
-    if (unsupportedReason) {
-      setPushSubscribed(false);
-      setPushPreferences(DEFAULT_PUSH_PREFERENCES);
-      return;
-    }
-
-    Promise.all([readPushPreferences(currentUser.id), hasPushSubscription(currentUser.id)])
-      .then(([preferences, subscribed]) => {
-        if (!active) return;
-        setPushPreferences(preferences);
-        setPushSubscribed(subscribed);
-      })
-      .catch(() => {
-        if (active) setPushError('Could not load notification settings.');
-      });
-    return () => { active = false; };
-  }, [currentUser.id, isViewingOwnProfile]);
-
-  const handleEnablePush = async () => {
-    setPushBusy(true);
-    setPushError('');
-    try {
-      await enablePushNotifications(currentUser.id);
-      const next = { ...pushPreferences, enabled: true };
-      await savePushPreferences(currentUser.id, next);
-      setPushPreferences(next);
-      setPushSubscribed(true);
-      onToast('Push notifications enabled');
-    } catch (err) {
-      setPushError(err instanceof Error ? err.message : 'Could not enable push notifications.');
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
-  const handleDisablePush = async () => {
-    setPushBusy(true);
-    setPushError('');
-    try {
-      const enabledOnOtherDevices = await disablePushNotifications(currentUser.id);
-      const next = { ...pushPreferences, enabled: enabledOnOtherDevices };
-      await savePushPreferences(currentUser.id, next);
-      setPushPreferences(next);
-      setPushSubscribed(false);
-      onToast(enabledOnOtherDevices ? 'Push notifications disabled on this device' : 'Push notifications disabled');
-    } catch (err) {
-      setPushError(err instanceof Error ? err.message : 'Could not update push notifications.');
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
-  const updatePushPreference = async (key: 'interests' | 'messages' | 'tripReminders', value: boolean) => {
-    const next = { ...pushPreferences, [key]: value };
-    setPushPreferences(next);
-    setPushError('');
-    try {
-      await savePushPreferences(currentUser.id, next);
-    } catch {
-      setPushPreferences(pushPreferences);
-      setPushError('Could not save your notification preference.');
-    }
-  };
-
-  const handleInstallApp = async () => {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    await installPrompt.userChoice;
-    window.__tidelineInstallPrompt = undefined;
-    setInstallPrompt(null);
-  };
 
   const openEditProfile = () => {
     setEditName(profile.name);
@@ -644,73 +536,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         )}
       </section>
-
-      {isViewingOwnProfile && (
-        <section className="post-card" style={{ marginTop: 16, padding: 18 }} aria-label="Notification settings">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-            <Bell size={17} color="#176A6E" />
-            <h2 style={{ margin: 0, fontSize: 16 }}>Notifications on this device</h2>
-          </div>
-          <p className="form-hint" style={{ margin: '0 0 12px' }}>
-            Push alerts can arrive when Tideline is closed. Your browser will ask permission only when you enable them.
-          </p>
-
-          {pushCapabilityError() ? (
-            <div className="form-hint">{pushCapabilityError()}</div>
-          ) : pushSubscribed && pushPreferences.enabled ? (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisablePush} disabled={pushBusy}>
-              {pushBusy ? 'Updating…' : 'Disable on this device'}
-            </button>
-          ) : (
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleEnablePush} disabled={pushBusy}>
-              <Bell size={14} /> {pushBusy ? 'Enabling…' : 'Enable Notifications'}
-            </button>
-          )}
-
-          {pushSubscribed && pushPreferences.enabled && (
-            <div style={{ display: 'grid', gap: 8, marginTop: 14 }}>
-              <label className="form-hint" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={pushPreferences.interests} disabled={pushBusy}
-                  onChange={(event) => updatePushPreference('interests', event.target.checked)} />
-                Interest on my fishing posts
-              </label>
-              <label className="form-hint" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={pushPreferences.messages} disabled={pushBusy}
-                  onChange={(event) => updatePushPreference('messages', event.target.checked)} />
-                Private messages
-              </label>
-              <label className="form-hint" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={pushPreferences.tripReminders} disabled={pushBusy}
-                  onChange={(event) => updatePushPreference('tripReminders', event.target.checked)} />
-                Fishing trip reminders (about 24 hours before)
-              </label>
-            </div>
-          )}
-
-          {pushError && <div className="error-banner" style={{ marginTop: 10 }}>{pushError}</div>}
-
-          <div style={{ borderTop: '1px solid var(--border-hairline)', marginTop: 14, paddingTop: 12 }}>
-            {installPrompt ? (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleInstallApp}>
-                Install Tideline
-              </button>
-            ) : (
-              <p className="form-hint" style={{ margin: 0 }}>
-                To install, use your browser&apos;s “Install app” option. On iPhone/iPad, open Tideline in Safari and choose Share → Add to Home Screen.
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {isViewingOwnProfile && (
-        <section className="post-card" style={{ marginTop: 16, padding: 18 }} aria-label="Privacy and data rights">
-          <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>Privacy &amp; Your Data</h2>
-          <p className="form-hint" style={{ margin: 0, lineHeight: 1.55 }}>
-            Your email address is private and never shown to other users. Contact information is only shared when you choose to send it in a private chat. You can permanently erase your account, posts, messages, notifications, and avatar files anytime using Delete Account above.
-          </p>
-        </section>
-      )}
 
       {/* Posts Section */}
       {isOtherUserProfile ? (

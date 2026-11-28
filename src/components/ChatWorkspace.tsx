@@ -215,14 +215,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 type="button"
                 className={`chat-thread-item ${conv.peer.id === activePeer?.id ? 'active' : ''}`}
                 onClick={(e) => {
-      const target = e.target as HTMLElement;
-      if (target.className.includes('nav-badge')) return;
-      if (target.tagName === 'IMG' || target.tagName === 'SVG' || target.tagName === 'STRONG') {
-        onViewProfile(conv.peer.id);
-        return;
-      }
-      onSelectPeer(conv.peer, conv.relatedPostTitle);
-    }}
+                  const target = e.target as HTMLElement;
+                  if (target.className.includes('nav-badge')) return;
+                  if (target.tagName === 'IMG' || target.tagName === 'SVG' || target.tagName === 'STRONG') {
+                    onViewProfile(conv.peer.id);
+                    return;
+                  }
+                  onSelectPeer(conv.peer, conv.relatedPostTitle);
+                }}
               >
                 <Avatar
                   name={conv.peer.name}
